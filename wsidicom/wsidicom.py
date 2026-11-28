@@ -1295,7 +1295,16 @@ class WsiDicom:
 
     @staticmethod
     def _to_image(pixels: np.ndarray) -> Image:
-        """Derive a Pillow image from assembled pixels."""
+        """Derive a Pillow image from assembled pixels.
+
+        Raises `ValueError` for color deeper than 8 bits, which Pillow has no
+        image mode for.
+        """
+        if pixels.ndim == 3 and pixels.dtype != np.uint8:
+            raise ValueError(
+                "Color deeper than 8 bits can not be given as a Pillow image. "
+                "Read it with `as_array=True`."
+            )
         image = fromarray(np.ascontiguousarray(pixels))
         if image.mode.startswith("I;16"):
             return image.convert("I")

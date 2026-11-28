@@ -16,7 +16,8 @@
 
 A small synthetic pyramid is saved with missing levels added, with its stored
 levels either all in one transfer syntax or in different ones, and the generated
-levels of the saved files are inspected.
+levels of the saved files are inspected. The same is done for a pyramid of 16-bit
+color.
 """
 
 from pathlib import Path
@@ -28,12 +29,24 @@ from pydicom.uid import JPEG2000, UID, JPEGBaseline8Bit
 
 from wsidicom import WsiDicom
 from wsidicom.codec import Channels, Encoder, Jpeg2kSettings, JpegSettings
+from wsidicom.codec.settings import (
+    HTJpeg2000Settings,
+    JpegLosslessSettings,
+    JpegLsSettings,
+    NumpySettings,
+    RleSettings,
+    Settings,
+)
+from wsidicom.config import Settings as WsiDicomSettings
+from wsidicom.config import use_settings
+from wsidicom.downsampler import Cv2Downsampler, KernelsDownsampler
 from wsidicom.file import OffsetTableType, WsiDicomFileTarget
 from wsidicom.geometry import Point, Size, SizeMm
 from wsidicom.group import Level
 from wsidicom.instance import ImageData, TileType, WsiInstance
 from wsidicom.metadata import ImageCoordinateSystem, ImageType, LossyCompression
 from wsidicom.metadata.uid_generator import CallableUidGenerator
+from wsidicom.options import DownsamplerOption, ResampleFilterOption
 from wsidicom.series import Pyramid, Pyramids
 
 IMAGE_SIZE = 1024
@@ -42,6 +55,9 @@ TILE_SIZE = 128
 """Width and height of the tiles."""
 BASE_PIXEL_SPACING = 0.0005
 """Pixel spacing of the base level, in mm."""
+DEEP_IMAGE_SIZE = 5 * TILE_SIZE
+"""Width and height of the 16-bit base level. Five tiles, so that the level above
+has tiles that are partly outside of the image."""
 
 
 class SyntheticImageData(ImageData):
@@ -83,7 +99,7 @@ class SyntheticImageData(ImageData):
 
     @property
     def bits(self) -> int:
-        return 8
+        return self._pixels.dtype.itemsize * 8
 
     @property
     def image_coordinate_system(self) -> ImageCoordinateSystem | None:
@@ -324,3 +340,164 @@ class TestGeneratedLevelEncodingIntegration:
             ]
             self.assert_generated_level(pyramid.get(1), JPEGBaseline8Bit, transcoder)
             self.assert_generated_level(pyramid.get(3), JPEGBaseline8Bit, transcoder)
+
+
+@pytest.mark.integration
+class TestDeepColorIntegration:
+    @staticmethod
+    def pixels() -> np.ndarray:
+        """Return smooth 16-bit color pixels whose channels all differ."""
+        ramp = np.linspace(0, 1, DEEP_IMAGE_SIZE)
+        horizontal, vertical = np.meshgrid(ramp, ramp)
+        channels = [
+            10000 + 40000 * horizontal,
+            50000 - 40000 * vertical,
+            300 + 20000 * (horizontal + vertical),
+        ]
+        return np.ascontiguousarray(np.stack(channels, axis=-1).astype(np.uint16))
+
+    @classmethod
+    def save(
+        cls,
+        base_dataset: Dataset,
+        settings: Settings,
+        output_path: Path,
+        uid_generator: CallableUidGenerator,
+    ) -> None:
+        """Save a pyramid of the 16-bit pixels with missing levels added."""
+        encoder = Encoder.create_for_settings(settings)
+        instance = WsiInstance.create_instance(
+            SyntheticImageData(cls.pixels(), encoder, 1),
+            base_dataset,
+            ImageType.VOLUME,
+            0,
+        )
+        spacing = SizeMm(BASE_PIXEL_SPACING, BASE_PIXEL_SPACING)
+        pyramids = Pyramids([Pyramid([Level([instance], spacing)], [])])
+        TestGeneratedLevelEncodingIntegration.save(
+            pyramids, output_path, uid_generator, None
+        )
+
+    @pytest.mark.parametrize(
+        "settings",
+        [
+            Jpeg2kSettings(levels=0, bits=16),
+            HTJpeg2000Settings(levels=0, bits=16),
+            JpegLsSettings(level=0, bits=16),
+            JpegLosslessSettings(bits=16),
+            NumpySettings(bits=16),
+            RleSettings(bits=16),
+        ],
+    )
+    def test_saved_16_bit_color_is_read_unchanged(
+        self,
+        main_dataset: Dataset,
+        tmp_path: Path,
+        uid_generator: CallableUidGenerator,
+        settings: Settings,
+    ) -> None:
+        # Arrange
+        self.save(main_dataset, settings, tmp_path, uid_generator)
+        size = (DEEP_IMAGE_SIZE, DEEP_IMAGE_SIZE)
+
+        # Act
+        with WsiDicom.open(tmp_path) as wsi:
+            region = wsi.read_region((0, 0), 0, size, as_array=True)
+
+        # Assert
+        assert region.dtype == np.uint16
+        assert np.array_equal(region, self.pixels())
+
+    @pytest.mark.parametrize(
+        "downsampler",
+        [
+            DownsamplerOption.PILLOW,
+            pytest.param(
+                DownsamplerOption.OPENCV,
+                marks=pytest.mark.skipif(
+                    not Cv2Downsampler.is_available(), reason="opencv not installed"
+                ),
+            ),
+            pytest.param(
+                DownsamplerOption.KERNELS,
+                marks=pytest.mark.skipif(
+                    not KernelsDownsampler.is_available(),
+                    reason="wsidicom-kernels not installed",
+                ),
+            ),
+        ],
+    )
+    def test_generated_levels_of_16_bit_color(
+        self,
+        main_dataset: Dataset,
+        tmp_path: Path,
+        uid_generator: CallableUidGenerator,
+        downsampler: DownsamplerOption,
+    ) -> None:
+        # Arrange
+        settings = WsiDicomSettings(
+            preferred_downsampler=downsampler,
+            pyramid_resampling_filter=ResampleFilterOption.BOX,
+        )
+        half = DEEP_IMAGE_SIZE // 2
+        blocks = self.pixels().reshape(half, 2, half, 2, 3)
+        expected = blocks.mean(axis=(1, 3))
+
+        # Act
+        with use_settings(settings):
+            self.save(
+                main_dataset,
+                Jpeg2kSettings(levels=0, bits=16),
+                tmp_path,
+                uid_generator,
+            )
+
+        # Assert
+        with WsiDicom.open(tmp_path) as wsi:
+            level = wsi.pyramids[0].get(1)
+            image_data = level.default_instance.image_data
+            region = wsi.read_region((0, 0), 1, (half, half), as_array=True)
+            corner = image_data.get_decoded_tile(
+                Point(2, 2), image_data.default_z, image_data.default_path
+            )
+        assert region.dtype == np.uint16
+        assert np.abs(region - expected).max() <= 1
+        # Outside of the image the tile is white
+        outside = half - 2 * TILE_SIZE
+        assert np.all(corner[outside:, :] == 65535)
+        assert np.all(corner[:, outside:] == 65535)
+
+    def test_thumbnail_of_16_bit_color_keeps_its_depth(
+        self,
+        main_dataset: Dataset,
+        tmp_path: Path,
+        uid_generator: CallableUidGenerator,
+    ) -> None:
+        # Arrange
+        settings = Jpeg2kSettings(levels=0, bits=16)
+        self.save(main_dataset, settings, tmp_path, uid_generator)
+
+        # Act
+        with WsiDicom.open(tmp_path) as wsi:
+            thumbnail = wsi.read_thumbnail((100, 100), as_array=True)
+
+        # Assert
+        assert thumbnail.shape == (100, 100, 3)
+        assert thumbnail.dtype == np.uint16
+
+    def test_reading_16_bit_color_as_pillow_image_raises(
+        self,
+        main_dataset: Dataset,
+        tmp_path: Path,
+        uid_generator: CallableUidGenerator,
+    ) -> None:
+        # Arrange
+        settings = Jpeg2kSettings(levels=0, bits=16)
+        self.save(main_dataset, settings, tmp_path, uid_generator)
+
+        # Act & Assert
+        with (
+            WsiDicom.open(tmp_path) as wsi,
+            pytest.raises(ValueError, match="as_array=True"),
+        ):
+            wsi.read_tile(0, (0, 0))
