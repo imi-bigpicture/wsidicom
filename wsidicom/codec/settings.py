@@ -106,6 +106,8 @@ class Settings(metaclass=ABCMeta):
     """Channels that can be given."""
     _SUPPORTED_BITS: ClassVar[Collection[int]] = range(2, 17)
     """Bits per sample the format supports."""
+    _COLOR_BITS: ClassVar[tuple[int, ...]] = (8, 16)
+    """Bits per sample of color images."""
 
     def __init__(
         self, bits: int | None = None, channels: Channels | None = None
@@ -121,12 +123,14 @@ class Settings(metaclass=ABCMeta):
             channels: Channels | None = None
                 Color channels in encoded image. If None, the default color
                 channels of the format, or the channels matching the image the
-                settings are adapted to.
+                settings are adapted to. With other than 8 or 16 bits, which
+                color can not have, None is grayscale.
 
         Raises
         ------
         ValueError
-            If the format does not support the bits or the channels.
+            If the format does not support the bits or the channels, or if color
+            channels are given with other than 8 or 16 bits.
         """
         if bits is not None and bits not in self._SUPPORTED_BITS:
             raise ValueError(f"{type(self).__name__} does not support {bits} bits.")
@@ -134,6 +138,8 @@ class Settings(metaclass=ABCMeta):
             raise ValueError(
                 f"{type(self).__name__} does not support {channels.value} channels."
             )
+        if bits is not None and channels not in (None, Channels.GRAYSCALE):
+            self._require_color_bits(bits)
         self._given_bits = bits
         self._given_channels = channels
 
@@ -147,17 +153,19 @@ class Settings(metaclass=ABCMeta):
     @property
     def channels(self) -> Channels:
         """Return channels."""
-        if self._given_channels is None:
-            return self._DEFAULT_COLOR_CHANNELS
-        return self._given_channels
+        if self._given_channels is not None:
+            return self._given_channels
+        if self.bits not in self._COLOR_BITS:
+            return Channels.GRAYSCALE
+        return self._DEFAULT_COLOR_CHANNELS
 
     def adapted_to(self, bits: int, samples_per_pixel: int) -> Self:
         """Return settings adapted to the given bits and samples per pixel.
 
         Bits and channels not specified when the settings were created follow the
         given values, while specified ones are kept. Bits the format can not
-        encode, and more than 8 bits with more than one sample per pixel, are not
-        used, so the settings then do not match the given values.
+        encode, and other than 8 or 16 bits with more than one sample per pixel,
+        are not used, so the settings then do not match the given values.
 
         Parameters
         ----------
@@ -170,17 +178,25 @@ class Settings(metaclass=ABCMeta):
         -------
         Self
             Adapted settings. These settings if nothing changes.
+
+        Raises
+        ------
+        ValueError
+            If other than 8 or 16 bits were specified and the image is color,
+            unless grayscale channels were specified.
         """
         adapted_bits = self.bits
         if (
             self._given_bits is None
             and bits in self._SUPPORTED_BITS
-            and (samples_per_pixel == 1 or bits <= 8)
+            and (samples_per_pixel == 1 or bits in self._COLOR_BITS)
         ):
             adapted_bits = bits
         adapted_channels = self.channels
         if self._given_channels is None and samples_per_pixel == 1:
             adapted_channels = Channels.GRAYSCALE
+        if samples_per_pixel != 1 and self._given_channels != Channels.GRAYSCALE:
+            self._require_color_bits(adapted_bits)
         if adapted_bits == self.bits and adapted_channels == self.channels:
             return self
         adapted = copy.copy(self)
@@ -206,10 +222,18 @@ class Settings(metaclass=ABCMeta):
         """Return photometric interpretation."""
         raise NotImplementedError()
 
+    def _require_color_bits(self, bits: int) -> None:
+        """Raise `ValueError` for bits that color images can not have."""
+        if bits not in self._COLOR_BITS:
+            raise ValueError(
+                f"{type(self).__name__} does not support color with {bits} bits, "
+                "only with 8 or 16."
+            )
+
     @property
     def allocated_bits(self) -> int:
-        """Return allocated bits."""
-        return self.bits // 8 * 8
+        """Return allocated bits, the whole bytes that hold the bits."""
+        return (self.bits + 7) // 8 * 8
 
     @property
     def high_bit(self) -> int:

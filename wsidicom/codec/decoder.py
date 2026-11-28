@@ -179,7 +179,7 @@ class Decoder(metaclass=ABCMeta):
                 transfer_syntax=transfer_syntax,
                 size=size,
                 samples_per_pixel=samples_per_pixel,
-                bits_allocated=(bits // 8) * 8,
+                bits_allocated=(bits + 7) // 8 * 8,
                 bits_stored=bits,
                 photometric_interpretation=photometric_interpretation,
             )

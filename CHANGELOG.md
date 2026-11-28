@@ -25,10 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RLE images stated as `YBR_FULL` are not opened, as decoded samples are not color converted. This includes images written with `RleSettings(channels=Channels.YBR)`.
 - Encoder settings raise `ValueError` for bits their format does not support, where it previously failed when encoding, or not at all. `bits` of `JpegSettings` is typed as 8 or 12, and of `NumpySettings` and `RleSettings` as 8 or 16.
 - Pillow 10.2 or later is required, for the `keep_rgb` option that stores the samples of a JPEG as RGB.
+- Encoder settings are for color only with 8 or 16 bits. They raise `ValueError` for color channels given with other bits, and when settings with other bits are adapted to a color image. Without channels given, settings with other bits are grayscale.
+- Saving an image with other than 8 or 16 bits raises `ValueError`, as the bits stored of a whole slide image are 8 or 16. Such images are still opened and read.
 
 ### Fixed
 
 - The default focal plane is the one closest to the middle of the z range, also when the lowest focal plane is not at 0.
+- Images with 9-15 bits stated 8 bits allocated instead of 16.
 - Color images encoded with lossless JPEG were stated as `YBR_FULL` unless `Channels.RGB` was given, though their samples are stored as RGB.
 - Color images encoded with JPEG XL were stated as `YBR_FULL` unless `Channels.RGB` was given. They are now stated as RGB, the color space of the samples for lossless JPEG XL. Lossy JPEG XL stores the samples as XYB, which the codestream states, and is also stated as RGB as XYB is not a photometric interpretation of whole slide images.
 - `PillowEncoder`, used when imagecodecs is not installed, stored JPEG with `Channels.RGB` as YBR while stating RGB, so that the colors were wrong when read. The samples are now stored as RGB, and the chroma subsampling is ignored, as it is with imagecodecs.

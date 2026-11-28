@@ -1867,7 +1867,7 @@ class WsiDataset:
                 * len(image_data.focal_planes)
                 * len(image_data.optical_paths)
             ),
-            BitsAllocatedTag: image_data.bits // 8 * 8,
+            BitsAllocatedTag: (image_data.bits + 7) // 8 * 8,
             BitsStoredTag: image_data.bits,
             HighBitTag: image_data.bits - 1,
             PixelRepresentationTag: 0,
