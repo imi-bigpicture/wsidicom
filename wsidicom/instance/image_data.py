@@ -425,7 +425,12 @@ class ImageData(metaclass=ABCMeta):
     @property
     def blank_color(self) -> int | tuple[int, int, int]:
         """Return grey level or RGB background color."""
-        return self._get_blank_color(self.photometric_interpretation)
+        color = self._get_blank_color(self.photometric_interpretation)
+        if isinstance(color, tuple) and self.bits > 8:
+            # White is the largest value of the samples.
+            white = int(np.iinfo(self.dtype).max)
+            return (white, white, white)
+        return color
 
     @property
     def dtype(self) -> np.dtype:

@@ -89,9 +89,11 @@ class TestDownsampler:
             (511, 255, (0, 0, 255), np.uint8, Size(255, 127), (127, 255, 3)),
             (512, 512, 128, np.uint8, Size(256, 256), (256, 256)),
             (512, 256, 200, np.uint8, Size(256, 128), (128, 256)),
-            # 16-bit grayscale (no 16-bit RGB mode): dtype must be preserved.
+            # 16-bit grayscale: dtype must be preserved.
             (512, 512, 4096, np.uint16, Size(256, 256), (256, 256)),
             (512, 256, 40000, np.uint16, Size(256, 128), (128, 256)),
+            # 16-bit color: dtype and channels must be preserved.
+            (511, 255, (40000, 0, 300), np.uint16, Size(255, 127), (127, 255, 3)),
         ],
     )
     def test_downsample_produces_expected_shape(
@@ -119,6 +121,7 @@ class TestDownsampler:
             (512, 512, (10, 20, 30), np.uint8, [10, 20, 30]),
             (512, 512, 128, np.uint8, 128),
             (512, 512, 4096, np.uint16, 4096),
+            (512, 512, (40000, 0, 65535), np.uint16, [40000, 0, 65535]),
         ],
     )
     def test_reduce_by_half(
@@ -148,6 +151,8 @@ class TestDownsampler:
             (512, 256, 200, np.uint8, Size(128, 128), (64, 128)),
             # 16-bit grayscale: dtype must be preserved
             (512, 256, 40000, np.uint16, Size(128, 128), (64, 128)),
+            # 16-bit color
+            (512, 256, (40000, 0, 300), np.uint16, Size(128, 128), (64, 128)),
         ],
     )
     def test_thumbnail_produces_expected_shape(

@@ -15,7 +15,7 @@
 """Downsampler for image processing."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import ClassVar
 
 import numpy as np
@@ -233,11 +233,13 @@ class PillowDownsampler(Downsampler):
         return self._filter == ResampleFilterOption.BOX
 
     def downsample(self, array: np.ndarray, output_size: Size) -> np.ndarray:
-        resized = self._to_image(array).resize(
-            (output_size.width, output_size.height),
-            resample=self._resample,
+        return self._apply(
+            array,
+            lambda image: image.resize(
+                (output_size.width, output_size.height),
+                resample=self._resample,
+            ),
         )
-        return self._from_image(resized, array.dtype)
 
     def reduce_by_half(self, array: np.ndarray) -> np.ndarray:
         if self._filter != ResampleFilterOption.BOX:
@@ -247,13 +249,33 @@ class PillowDownsampler(Downsampler):
             return super().reduce_by_half(array)
         # Image.reduce(2) is that 2x2 average, matching a real BOX 2x downscale;
         # kept as the write-path fast path so pixels match stitch-then-downsample.
-        return self._from_image(self._to_image(array).reduce(2), array.dtype)
+        return self._apply(array, lambda image: image.reduce(2))
 
     def thumbnail(self, array: np.ndarray, max_size: Size) -> np.ndarray:
-        # PIL's Image.thumbnail resamples in place and returns None.
-        image = self._to_image(array)
-        image.thumbnail((max_size.width, max_size.height), resample=self._resample)
-        return self._from_image(image, array.dtype)
+        def fit(image: Image.Image) -> Image.Image:
+            # PIL's Image.thumbnail resamples in place and returns None.
+            image.thumbnail((max_size.width, max_size.height), resample=self._resample)
+            return image
+
+        return self._apply(array, fit)
+
+    def _apply(
+        self, array: np.ndarray, operation: Callable[[Image.Image], Image.Image]
+    ) -> np.ndarray:
+        """Resample an array with an operation on a Pillow image.
+
+        Pillow has no mode for color deeper than 8 bits, so the channels of such
+        an array are resampled one at a time.
+        """
+        if array.ndim == 3 and array.dtype != np.uint8:
+            return np.stack(
+                [
+                    self._apply(array[..., channel], operation)
+                    for channel in range(array.shape[2])
+                ],
+                axis=-1,
+            )
+        return self._from_image(operation(self._to_image(array)), array.dtype)
 
     def _to_image(self, array: np.ndarray) -> Image.Image:
         """Wrap an array as a Pillow image.

@@ -138,9 +138,15 @@ class EncodingResolver:
         Raises
         ------
         ValueError
-            If the tiles are transcoded with an encoder whose bits or samples
-            per pixel do not match those of the image data.
+            If the image data has other than 8 or 16 bits, or if the tiles are
+            transcoded with an encoder whose bits or samples per pixel do not
+            match those of the image data.
         """
+        if image_data.bits not in (8, 16):
+            raise ValueError(
+                f"Can not save an image with {image_data.bits} bits, as the bits "
+                "stored of a whole slide image are 8 or 16."
+            )
         transcoder = self._transcoder_for(image_data)
         if transcoder is not None and self._mode == TranscodingMode.ALWAYS:
             # The user wants every tile decoded and encoded again with the transcoder.

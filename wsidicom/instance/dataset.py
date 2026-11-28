@@ -392,11 +392,8 @@ class WsiDataset:
             return False
         bits_stored = int(cls.get_value(dataset, BitsStoredTag))
         samples_per_pixel = int(cls.get_value(dataset, SamplesPerPixelTag))
-        if bits_stored != 8 and samples_per_pixel != 1:
-            # Non-8-bit is only supported for grayscale. 16-bit color is not
-            # fundamentally hard (the stitch/downsample pipeline handles it), but
-            # no example WSI has been found to test against; would support it if
-            # one turned up.
+        if bits_stored not in (8, 16) and samples_per_pixel != 1:
+            # The bit depths a color whole slide image can have.
             logger.debug(
                 f"Unsupported combination of bits stored {bits_stored} and "
                 f"samples per pixel {samples_per_pixel}."
@@ -1867,7 +1864,7 @@ class WsiDataset:
                 * len(image_data.focal_planes)
                 * len(image_data.optical_paths)
             ),
-            BitsAllocatedTag: image_data.bits // 8 * 8,
+            BitsAllocatedTag: (image_data.bits + 7) // 8 * 8,
             BitsStoredTag: image_data.bits,
             HighBitTag: image_data.bits - 1,
             PixelRepresentationTag: 0,

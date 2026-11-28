@@ -652,7 +652,7 @@ class TestWsiDataset:
             ("PixelRepresentation", 1),  # signed
             ("PlanarConfiguration", 1),  # non-interleaved color
             ("PhotometricInterpretation", "MONOCHROME1"),  # not in the WSI IOD
-            ("BitsStored", 16),  # 16-bit color (default dataset is 3 samples)
+            ("BitsStored", 12),  # color of 8 or 16 bits (default dataset is 3 samples)
         ],
     )
     def test_is_supported_unsupported_pixel_format_returns_false(
@@ -668,10 +668,23 @@ class TestWsiDataset:
         # Assert
         assert not is_supported
 
+    def test_is_supported_16bit_color_returns_true(self, main_dataset: Dataset) -> None:
+        # Arrange
+        dataset = main_dataset
+        dataset.PhotometricInterpretation = "RGB"
+        dataset.BitsAllocated = 16
+        dataset.BitsStored = 16
+
+        # Act
+        is_supported = WsiDataset.is_supported(dataset)
+
+        # Assert
+        assert is_supported
+
     def test_is_supported_16bit_grayscale_returns_true(
         self, main_dataset: Dataset
     ) -> None:
-        # Arrange — 16-bit is supported for grayscale, just not for color
+        # Arrange
         dataset = main_dataset
         dataset.SamplesPerPixel = 1
         dataset.PhotometricInterpretation = "MONOCHROME2"

@@ -154,12 +154,11 @@ class Decoder(metaclass=ABCMeta):
             Decoder for transfer syntax.
 
         """
-        if bits != 8 and samples_per_pixel != 1:
-            # Pillow only supports 8 bit color images
+        if bits not in (8, 16) and samples_per_pixel != 1:
             raise ValueError(
                 f"Non-supported combination of bits {bits} and  "
                 f"samples per pixel {samples_per_pixel}. "
-                "Non-8 bit images are only supported for grayscale images."
+                "Color images are only supported with 8 or 16 bits."
             )
         decoder = cls.select_decoder(
             transfer_syntax, samples_per_pixel, bits, preferred
@@ -179,7 +178,7 @@ class Decoder(metaclass=ABCMeta):
                 transfer_syntax=transfer_syntax,
                 size=size,
                 samples_per_pixel=samples_per_pixel,
-                bits_allocated=(bits // 8) * 8,
+                bits_allocated=(bits + 7) // 8 * 8,
                 bits_stored=bits,
                 photometric_interpretation=photometric_interpretation,
             )
@@ -217,8 +216,7 @@ class Decoder(metaclass=ABCMeta):
             Decoder class. None if no decoder supports transfer syntax.
 
         """
-        if bits != 8 and samples_per_pixel != 1:
-            # Pillow only supports 8 bit color images
+        if bits not in (8, 16) and samples_per_pixel != 1:
             return None
         # Ordered by preference. The pixel pipeline is numpy, so a decoder that
         # decodes to numpy is preferred over Pillow, which decodes to an image
@@ -539,11 +537,7 @@ class RleDecoder(Decoder):
     ) -> bool:
         if transfer_syntax != RLELossless:
             return False
-        if samples_per_pixel == 3:
-            return bits == 8
-        if samples_per_pixel == 1:
-            return bits in [8, 16]
-        return False
+        return samples_per_pixel in (1, 3) and bits in (8, 16)
 
 
 class ImageCodecsRleDecoder(RleDecoder):

@@ -16,7 +16,12 @@
 
 import pytest
 from decoy import Decoy
-from pydicom.uid import UID, JPEG2000Lossless, JPEGBaseline8Bit
+from pydicom.uid import (
+    UID,
+    JPEG2000Lossless,
+    JPEGBaseline8Bit,
+    JPEGExtended12Bit,
+)
 
 from wsidicom.codec import (
     Channels,
@@ -74,6 +79,19 @@ def create_image_data(
 
 @pytest.mark.unittest
 class TestEncodingResolver:
+    def test_image_data_of_12_bits_raises(
+        self, decoy: Decoy, jpeg_encoder: Encoder
+    ) -> None:
+        # Arrange
+        image_data = create_image_data(
+            decoy, jpeg_encoder, JPEGExtended12Bit, bits=12, samples_per_pixel=1
+        )
+        resolver = EncodingResolver(None, TranscodingMode.MATCH)
+
+        # Act & Assert
+        with pytest.raises(ValueError, match="Can not save an image with 12 bits"):
+            resolver.resolve(image_data)
+
     def test_without_transcoder_tiles_are_copied(
         self, decoy: Decoy, jpeg_encoder: Encoder
     ) -> None:

@@ -63,6 +63,67 @@ SETTINGS_SUPPORTING_16_BITS = [
     NumpySettings,
     RleSettings,
 ]
+SETTINGS_SUPPORTING_12_BITS = [
+    JpegSettings,
+    JpegLosslessSettings,
+    JpegLsSettings,
+    Jpeg2kSettings,
+    HTJpeg2000Settings,
+    JpegXlSettings,
+]
+
+
+@pytest.mark.unittest
+class TestSettingsColorBits:
+    @pytest.mark.parametrize("settings_type", SETTINGS_SUPPORTING_12_BITS)
+    def test_color_channels_with_12_bits_raise(
+        self, settings_type: type[Settings]
+    ) -> None:
+        # Arrange
+
+        # Act & Assert
+        with pytest.raises(ValueError, match="does not support color with 12 bits"):
+            settings_type(bits=12, channels=Channels.RGB)
+
+    @pytest.mark.parametrize("settings_type", SETTINGS_SUPPORTING_12_BITS)
+    def test_adapting_12_bits_to_color_image_raises(
+        self, settings_type: type[Settings]
+    ) -> None:
+        # Arrange
+        settings = settings_type(bits=12)
+
+        # Act & Assert
+        with pytest.raises(ValueError, match="does not support color with 12 bits"):
+            settings.adapted_to(12, 3)
+
+    @pytest.mark.parametrize("settings_type", SETTINGS_SUPPORTING_12_BITS)
+    def test_12_bits_without_channels_are_grayscale(
+        self, settings_type: type[Settings]
+    ) -> None:
+        # Arrange
+
+        # Act
+        settings = settings_type(bits=12)
+
+        # Assert
+        assert settings.channels == Channels.GRAYSCALE
+        assert settings.samples_per_pixel == 1
+        assert settings.photometric_interpretation == "MONOCHROME2"
+
+    @pytest.mark.parametrize(
+        ["bits", "expected_allocated_bits"], [(8, 8), (10, 16), (12, 16), (16, 16)]
+    )
+    def test_allocated_bits_hold_the_bits(
+        self, bits: int, expected_allocated_bits: int
+    ) -> None:
+        # Arrange
+        settings = Jpeg2kSettings(bits=bits, channels=Channels.GRAYSCALE)
+
+        # Act
+        allocated_bits = settings.allocated_bits
+
+        # Assert
+        assert allocated_bits == expected_allocated_bits
 
 
 @pytest.mark.unittest
@@ -149,8 +210,8 @@ class TestSettingsAdaptedTo:
         # Assert
         assert adapted.bits == expected_bits
 
-    @pytest.mark.parametrize("settings_type", ALL_SETTINGS)
-    def test_16_bit_color_image_gives_8_bits(
+    @pytest.mark.parametrize("settings_type", SETTINGS_SUPPORTING_16_BITS)
+    def test_16_bit_color_image_gives_16_bits(
         self, settings_type: type[Settings]
     ) -> None:
         # Arrange
@@ -158,6 +219,18 @@ class TestSettingsAdaptedTo:
 
         # Act
         adapted = settings.adapted_to(16, 3)
+
+        # Assert
+        assert adapted.bits == 16
+        assert adapted.samples_per_pixel == 3
+
+    @pytest.mark.parametrize("bits", [10, 12])
+    def test_color_image_of_9_to_15_bits_gives_8_bits(self, bits: int) -> None:
+        # Arrange
+        settings = Jpeg2kSettings()
+
+        # Act
+        adapted = settings.adapted_to(bits, 3)
 
         # Assert
         assert adapted.bits == 8
