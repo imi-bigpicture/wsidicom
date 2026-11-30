@@ -30,6 +30,7 @@ from wsidicom.codec.settings import (
     Settings,
     Subsampling,
 )
+from wsidicom.codec.transcoding import Transcoding
 
 __all__ = [
     "Channels",
@@ -46,5 +47,6 @@ __all__ = [
     "RleSettings",
     "Settings",
     "Subsampling",
+    "Transcoding",
     "determine_media_type",
 ]
