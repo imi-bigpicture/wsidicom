@@ -12,6 +12,8 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
+from collections.abc import Iterable, Iterator
+
 import numpy as np
 import pytest
 
@@ -33,6 +35,39 @@ class TestLRU:
         cache.put("b", item(b"b" * ITEM_SIZE))
 
         # Act
+        cache.put("c", item(b"c" * ITEM_SIZE))
+
+        # Assert
+        assert cache.get("a") is None
+        assert cache.get("b") == b"b" * ITEM_SIZE
+        assert cache.get("c") == b"c" * ITEM_SIZE
+
+    def test_item_larger_than_the_cache_is_not_cached_and_evicts_nothing(
+        self,
+    ) -> None:
+        # Arrange
+        cache = LRU[str, bytes](2 * ITEM_SIZE)
+        cache.put("a", item(b"a" * ITEM_SIZE))
+        cache.put("b", item(b"b" * ITEM_SIZE))
+
+        # Act
+        cache.put("c", item(b"c" * (2 * ITEM_SIZE + 1)))
+
+        # Assert
+        assert cache.get("a") == b"a" * ITEM_SIZE
+        assert cache.get("b") == b"b" * ITEM_SIZE
+        assert cache.get("c") is None
+
+    def test_replacing_an_item_with_one_larger_than_the_cache_removes_it(
+        self,
+    ) -> None:
+        # Arrange
+        cache = LRU[str, bytes](2 * ITEM_SIZE)
+        cache.put("a", item(b"a" * ITEM_SIZE))
+
+        # Act
+        cache.put("a", item(b"A" * (2 * ITEM_SIZE + 1)))
+        cache.put("b", item(b"b" * ITEM_SIZE))
         cache.put("c", item(b"c" * ITEM_SIZE))
 
         # Assert
@@ -115,6 +150,23 @@ class TestFrameCache:
 
         # Assert
         assert cache.size == 2 * ITEM_SIZE
+
+    def test_frames_getter_is_not_called_if_no_frame_is_missing(self) -> None:
+        # Arrange
+        cache = EncodedFrameCache(ITEM_SIZE)
+        list(cache.get_tile_frames(1, [0], lambda _: iter([b"a"])))
+        calls: list[list[int]] = []
+
+        def frames_getter(frame_indices: Iterable[int]) -> Iterator[bytes]:
+            calls.append(list(frame_indices))
+            return iter([])
+
+        # Act
+        frames = list(cache.get_tile_frames(1, [0, 0], frames_getter))
+
+        # Assert
+        assert frames == [b"a", b"a"]
+        assert calls == []
 
 
 @pytest.mark.unittest

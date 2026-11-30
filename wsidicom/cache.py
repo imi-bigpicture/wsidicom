@@ -103,6 +103,9 @@ class LRU(Generic[CacheKeyType, CacheItemType]):
             replaced = self._cache.pop(key, None)
             if replaced is not None:
                 self._size -= replaced.size
+            if item.size > self._maxsize:
+                # Making room for it would evict every item, itself included
+                return
             self._cache[key] = item
             self._size += item.size
             while self._size > self._maxsize:
@@ -204,11 +207,13 @@ class FrameCache(Generic[CacheItemType]):
             )
             if frame is not None
         }
-        fetched_frames = frames_getter(
+        missing_indices = [
             frame_index
             for frame_index in frame_indices
             if frame_index not in cached_frames
-        )
+        ]
+        # Reading no frames can still cost, as a request without frame numbers
+        fetched_frames = frames_getter(missing_indices) if missing_indices else iter(())
         for frame_index in frame_indices:
             frame = cached_frames.get(frame_index)
             if frame is None:
