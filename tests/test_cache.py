@@ -42,6 +42,39 @@ class TestLRU:
         assert cache.get("b") == b"b" * ITEM_SIZE
         assert cache.get("c") == b"c" * ITEM_SIZE
 
+    def test_item_larger_than_the_cache_is_not_cached_and_evicts_nothing(
+        self,
+    ) -> None:
+        # Arrange
+        cache = LRU[str, bytes](2 * ITEM_SIZE)
+        cache.put("a", item(b"a" * ITEM_SIZE))
+        cache.put("b", item(b"b" * ITEM_SIZE))
+
+        # Act
+        cache.put("c", item(b"c" * (2 * ITEM_SIZE + 1)))
+
+        # Assert
+        assert cache.get("a") == b"a" * ITEM_SIZE
+        assert cache.get("b") == b"b" * ITEM_SIZE
+        assert cache.get("c") is None
+
+    def test_replacing_an_item_with_one_larger_than_the_cache_removes_it(
+        self,
+    ) -> None:
+        # Arrange
+        cache = LRU[str, bytes](2 * ITEM_SIZE)
+        cache.put("a", item(b"a" * ITEM_SIZE))
+
+        # Act
+        cache.put("a", item(b"A" * (2 * ITEM_SIZE + 1)))
+        cache.put("b", item(b"b" * ITEM_SIZE))
+        cache.put("c", item(b"c" * ITEM_SIZE))
+
+        # Assert
+        assert cache.get("a") is None
+        assert cache.get("b") == b"b" * ITEM_SIZE
+        assert cache.get("c") == b"c" * ITEM_SIZE
+
     def test_caches_again_after_clear(self) -> None:
         # Arrange
         cache = LRU[str, bytes](ITEM_SIZE)

@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RLE and uncompressed images with 9-15 bits are no longer opened. Uncompressed ones were cut to 8 bits when read, and when levels were added to them.
 - `JpegLosslessSettings` with predictor 1, the default, gave JPEG Lossless instead of SV1. So did `Settings.create()` for SV1, so that levels added to an SV1 image were written as JPEG Lossless.
 - A batch read of encoded tiles that were all in the encoded frame cache sent a DICOMweb request without frame numbers. `get_tile_frames()` of the frame caches now only reads frames if any are missing.
+- A frame larger than a frame cache emptied the cache. It is now not cached, and the other frames are kept.
 
 ## [0.37.0] - 2026-11-20
 

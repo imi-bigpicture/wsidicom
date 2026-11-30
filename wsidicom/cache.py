@@ -103,6 +103,9 @@ class LRU(Generic[CacheKeyType, CacheItemType]):
             replaced = self._cache.pop(key, None)
             if replaced is not None:
                 self._size -= replaced.size
+            if item.size > self._maxsize:
+                # Making room for it would evict every item, itself included
+                return
             self._cache[key] = item
             self._size += item.size
             while self._size > self._maxsize:
