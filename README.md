@@ -32,10 +32,9 @@ Please note that this is an early release and the API is not frozen yet. Functio
 
 - Levels are required to have (close to) 2 factor scale and same tile size.
 
-- Color images must be 8 bits per sample; grayscale images may be 8 or 16 bits.
-  16-bit color is not fundamentally unsupported, but no example WSI has been
-  found to test and validate it against — please open an issue with a sample if
-  you have one.
+- Color images must be 8 or 16 bits per sample. Decoded 16-bit color is only
+  given as arrays, by reading with `as_array=True`. Grayscale images can also
+  have other bits, such as 12; these are opened and read, but can not be saved.
 
 - Pixel data must be unsigned. The DICOM WSI IOD mandates this
   (`PixelRepresentation` 0000H); signed pixels are non-conformant.
