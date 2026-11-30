@@ -1288,8 +1288,9 @@ class PyramidFileWriter(BaseFileWriter):
         list[EncodedLevelWriter]
             Writers for this bucket's written levels, lowest level first.
         """
+        source_instance = source_group.instance_at(paths[0], planes[0])
         encoding = self._encoding_resolver.resolve(
-            source_group.instance_at(paths[0], planes[0]).image_data
+            source_instance.image_data, source_instance.image_type
         )
         next_accumulator: PyramidTileAccumulator | None = None
         bucket_writers: dict[int, EncodedLevelWriter] = {}
@@ -1785,7 +1786,9 @@ class GroupFileWriter(BaseFileWriter):
             source_image_data = sub_group[0].image_data
             sub_instances = Instances(sub_group)
 
-            encoding = self._encoding_resolver.resolve(source_image_data)
+            encoding = self._encoding_resolver.resolve(
+                source_image_data, sub_group[0].image_type
+            )
             tile_source: GroupTileSource
             match encoding:
                 case TranscodedEncoding(transcoder=transcoder):

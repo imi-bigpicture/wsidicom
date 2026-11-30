@@ -25,10 +25,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 from pydicom import Dataset
-from pydicom.uid import JPEG2000, UID, JPEGBaseline8Bit
+from pydicom.uid import (
+    JPEG2000,
+    UID,
+    JPEG2000Lossless,
+    JPEGBaseline8Bit,
+)
 
 from wsidicom import WsiDicom
-from wsidicom.codec import Channels, Encoder, Jpeg2kSettings, JpegSettings
+from wsidicom.codec import Channels, Encoder, Jpeg2kSettings, JpegSettings, Transcoding
 from wsidicom.codec.settings import (
     HTJpeg2000Settings,
     JpegLosslessSettings,
@@ -43,11 +48,16 @@ from wsidicom.downsampler import Cv2Downsampler, KernelsDownsampler
 from wsidicom.file import OffsetTableType, WsiDicomFileTarget
 from wsidicom.geometry import Point, Size, SizeMm
 from wsidicom.group import Level
-from wsidicom.instance import ImageData, TileType, WsiInstance
+from wsidicom.instance import ImageCriteria, ImageData, TileType, WsiInstance
+from wsidicom.instance.numpy_image_data import NumpyImageData
 from wsidicom.metadata import ImageCoordinateSystem, ImageType, LossyCompression
 from wsidicom.metadata.uid_generator import CallableUidGenerator
-from wsidicom.options import DownsamplerOption, ResampleFilterOption
-from wsidicom.series import Pyramid, Pyramids
+from wsidicom.options import (
+    DownsamplerOption,
+    ResampleFilterOption,
+    TranscodingMode,
+)
+from wsidicom.series import Labels, Pyramid, Pyramids
 
 IMAGE_SIZE = 1024
 """Width and height of the base level, giving levels 0 to 3."""
@@ -501,3 +511,55 @@ class TestDeepColorIntegration:
             pytest.raises(ValueError, match="as_array=True"),
         ):
             wsi.read_tile(0, (0, 0))
+
+
+@pytest.mark.integration
+class TestSaveByCriteriaIntegration:
+    def test_images_are_encoded_by_the_criteria_they_match(
+        self,
+        main_dataset: Dataset,
+        tmp_path: Path,
+        uid_generator: CallableUidGenerator,
+    ) -> None:
+        # Arrange
+        jpeg = Encoder.create_for_settings(JpegSettings())
+        pyramids = TestGeneratedLevelEncodingIntegration.create_pyramids(
+            main_dataset, {0: jpeg}
+        )
+        label = WsiInstance.create_instance(
+            NumpyImageData(np.full((64, 128, 3), 200, np.uint8)),
+            main_dataset,
+            ImageType.LABEL,
+        )
+        labels = Labels.open([label])
+        transcoding = {
+            ImageCriteria(image_type=ImageType.VOLUME): Jpeg2kSettings(levels=0),
+            ImageCriteria(image_type=ImageType.LABEL): Transcoding(
+                Jpeg2kSettings(), TranscodingMode.WHEN_REQUIRED
+            ),
+        }
+
+        # Act
+        with WsiDicomFileTarget(
+            tmp_path,
+            uid_generator,
+            1,
+            None,
+            OffsetTableType.BASIC,
+            None,
+            None,
+            True,
+            False,
+            transcoding,
+        ) as target:
+            target.save(pyramids, labels, None, True)
+
+        # Assert
+        with WsiDicom.open(tmp_path) as saved_wsi:
+            levels = saved_wsi.pyramids[0].levels
+            assert [
+                level.default_instance.image_data.transfer_syntax for level in levels
+            ] == [JPEG2000Lossless] * 4
+            assert saved_wsi.labels is not None
+            saved_label = saved_wsi.labels[0].default_instance.image_data
+            assert saved_label.transfer_syntax == JPEGBaseline8Bit

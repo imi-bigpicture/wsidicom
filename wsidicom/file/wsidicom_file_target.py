@@ -14,7 +14,7 @@
 
 """A target for writing WSI DICOM files to disk."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import (
     Any,
@@ -22,7 +22,7 @@ from typing import (
 
 from upath import UPath
 
-from wsidicom.codec import Encoder
+from wsidicom.codec import Encoder, Transcoding
 from wsidicom.codec import Settings as EncoderSettings
 from wsidicom.file.file_writer import (
     BaseFileWriter,
@@ -32,6 +32,7 @@ from wsidicom.file.file_writer import (
 from wsidicom.file.io import OffsetTableType
 from wsidicom.file.wsi_file import WsiFile
 from wsidicom.group import Label, Overview, Thumbnail
+from wsidicom.instance import ImageCriteria
 from wsidicom.metadata import WsiMetadata
 from wsidicom.metadata.uid_generator import UidGenerator
 from wsidicom.options import (
@@ -59,7 +60,13 @@ class WsiDicomFileTarget(Target):
         include_levels: Sequence[int] | None = None,
         add_missing_levels: bool = False,
         regenerate_pyramid: bool = False,
-        transcoding: EncoderSettings | Encoder | None = None,
+        transcoding: (
+            EncoderSettings
+            | Encoder
+            | Transcoding
+            | Mapping[ImageCriteria, EncoderSettings | Encoder | Transcoding]
+            | None
+        ) = None,
         transcoding_mode: TranscodingMode = TranscodingMode.MATCH,
         file_options: dict[str, Any] | None = None,
         metadata: WsiMetadata | None = None,
@@ -95,12 +102,15 @@ class WsiDicomFileTarget(Target):
             If to re-derive every non-base level by downsampling from the base
             level instead of reading the source's stored pyramid. Orthogonal to
             `add_missing_levels`.
-        transcoding: EncoderSettings | Encoder | None = None,
-            Optional settings or encoder for transcoding image data. If None, image data
-            will be copied as is.
+        transcoding: EncoderSettings | Encoder | Transcoding | Mapping | None = None
+            Optional settings, encoder or `Transcoding` for transcoding image data,
+            or a mapping from `ImageCriteria` to any of those, to transcode images
+            differently. If None, and for images no criteria match, image data will
+            be copied as is.
         transcoding_mode: TranscodingMode = TranscodingMode.MATCH
             Which images are transcoded with `transcoding`. By default those in
-            another transfer syntax than it, see `TranscodingMode`.
+            another transfer syntax than it, see `TranscodingMode`. A
+            `Transcoding` states the mode of its own settings.
         file_options: dict[str, Any] | None = None
             Keyword arguments for saving files to output path.
         metadata: WsiMetadata | None = None

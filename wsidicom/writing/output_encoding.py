@@ -15,12 +15,14 @@
 """How the tiles of each source end up encoded in the output."""
 
 from abc import ABCMeta, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from pydicom.uid import UID
 
-from wsidicom.codec import Encoder, Recoder, Settings
-from wsidicom.instance import ImageData
+from wsidicom.codec import Encoder, Recoder, Settings, Transcoding
+from wsidicom.instance import ImageCriteria, ImageData
+from wsidicom.metadata import ImageType
 from wsidicom.options import TranscodingMode
 
 
@@ -76,8 +78,35 @@ class TranscodedEncoding(OutputEncoding):
         return self.generated_tiles_encoder
 
 
-class EncodingResolver:
-    """Resolves how the tiles of each source are encoded when written."""
+class TranscodingResolver:
+    """Resolves how the tiles of sources are encoded with one transcoding."""
+
+    @classmethod
+    def create(
+        cls,
+        transcoding: Settings | Encoder | Transcoding | None,
+        mode: TranscodingMode,
+    ) -> "TranscodingResolver":
+        """Create a resolver for transcoding.
+
+        The mode that a `Transcoding` states is used, or else the mode given.
+
+        Parameters
+        ----------
+        transcoding: Settings | Encoder | Transcoding | None
+            Settings, encoder or `Transcoding`, or None to keep the encoding of
+            each source.
+        mode: TranscodingMode
+            Which sources are transcoded, if `transcoding` does not state it.
+
+        Returns
+        -------
+        TranscodingResolver
+            Resolver for the transcoding.
+        """
+        if isinstance(transcoding, Transcoding):
+            return cls(transcoding.settings, transcoding.mode)
+        return cls(transcoding, mode)
 
     def __init__(
         self, transcoding: Settings | Encoder | None, mode: TranscodingMode
@@ -256,3 +285,76 @@ class EncodingResolver:
         if self._recoder is None:
             return encoder
         return self._recoder.matching_encoder(encoder)
+
+
+class EncodingResolver:
+    """Resolves how the tiles of each source are encoded when written."""
+
+    def __init__(
+        self,
+        transcoding: (
+            Settings
+            | Encoder
+            | Transcoding
+            | Mapping[ImageCriteria, Settings | Encoder | Transcoding]
+            | None
+        ),
+        mode: TranscodingMode,
+    ) -> None:
+        """Create a resolver.
+
+        Parameters
+        ----------
+        transcoding: Settings | Encoder | Transcoding | Mapping | None
+            Settings, encoder or `Transcoding` for transcoding every source, see
+            `TranscodingResolver.create()`, or a mapping from `ImageCriteria` to
+            any of those, see `ImageCriteria.select()`. A source whose image no
+            criteria match keeps its encoding.
+        mode: TranscodingMode
+            Which sources are transcoded, unless a `Transcoding` states otherwise.
+
+        Raises
+        ------
+        RuntimeError
+            If a recoder applies to the settings of a transcoder but is not
+            available.
+        """
+        if isinstance(transcoding, Mapping):
+            self._by_criteria = {
+                criteria: TranscodingResolver.create(value, mode)
+                for criteria, value in transcoding.items()
+            }
+            self._otherwise = TranscodingResolver(None, mode)
+        else:
+            self._by_criteria = {}
+            self._otherwise = TranscodingResolver.create(transcoding, mode)
+
+    def resolve(self, image_data: ImageData, image_type: ImageType) -> OutputEncoding:
+        """Return how the tiles of image data are encoded when written.
+
+        Parameters
+        ----------
+        image_data: ImageData
+            Image data of the source.
+        image_type: ImageType
+            Type of the image of the source.
+
+        Returns
+        -------
+        OutputEncoding
+            How the tiles of the image data are encoded.
+
+        Raises
+        ------
+        ValueError
+            See `TranscodingResolver.resolve()`.
+        """
+        resolver = ImageCriteria.select(
+            self._by_criteria,
+            image_type,
+            image_data.samples_per_pixel,
+            image_data.bits,
+        )
+        if resolver is None:
+            resolver = self._otherwise
+        return resolver.resolve(image_data)

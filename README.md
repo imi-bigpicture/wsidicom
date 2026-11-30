@@ -32,10 +32,9 @@ Please note that this is an early release and the API is not frozen yet. Functio
 
 - Levels are required to have (close to) 2 factor scale and same tile size.
 
-- Color images must be 8 bits per sample; grayscale images may be 8 or 16 bits.
-  16-bit color is not fundamentally unsupported, but no example WSI has been
-  found to test and validate it against — please open an issue with a sample if
-  you have one.
+- Color images must be 8 or 16 bits per sample. Decoded 16-bit color is only
+  given as arrays, by reading with `as_array=True`. Grayscale images can also
+  have other bits, such as 12; these are opened and read, but can not be saved.
 
 - Pixel data must be unsigned. The DICOM WSI IOD mandates this
   (`PixelRepresentation` 0000H); signed pixels are non-conformant.
@@ -402,6 +401,39 @@ from wsidicom.codec import JpegSettings
 with WsiDicom.open("path_to_folder") as slide:
     slide.save("path_to_output", transcoding=JpegSettings())
 ```
+
+Bits and color channels that the settings do not give are taken from each image, while an encoder is used as it is.
+
+`transcoding_mode` decides which images are transcoded:
+
+- `TranscodingMode.MATCH` (default): images in another transfer syntax than the settings are transcoded, so that every image ends up in the transfer syntax of the settings.
+- `TranscodingMode.ALWAYS`: every image is transcoded, also those already in the transfer syntax of the settings.
+- `TranscodingMode.WHEN_REQUIRED`: only images that must be encoded are transcoded. Other images are copied in their own transfer syntax.
+
+Tiles of pyramid levels generated when saving are encoded with the settings in every mode, if the settings can encode them.
+
+To transcode images differently, map `ImageCriteria` to settings or encoders. A criterion can give the image type, the samples per pixel (1 for grayscale and 3 for color) and the bits (8 or 16), and matches any image for what it does not give. Settings that need a mode of their own are given as a `Transcoding`.
+
+```python
+from wsidicom import TranscodingMode
+from wsidicom.codec import Jpeg2kSettings, JpegSettings, Transcoding
+from wsidicom.instance import ImageCriteria
+from wsidicom.metadata import ImageType
+
+with WsiDicom.open("path_to_folder") as slide:
+    slide.save(
+        "path_to_output",
+        transcoding={
+            ImageCriteria(): JpegSettings(quality=90),
+            ImageCriteria(bits=16): Jpeg2kSettings(levels=0),
+            ImageCriteria(image_type=ImageType.LABEL): Transcoding(
+                Jpeg2kSettings(levels=0), TranscodingMode.ALWAYS
+            ),
+        },
+    )
+```
+
+Of the criteria matching an image, those giving the image type are preferred, then those giving the samples per pixel, and then those giving the bits. Above, a 16-bit label is therefore encoded as the label entry says. Images that no criteria match are copied.
 
 `save()` returns the created files as a dictionary from path to a description of the file, as written. A pyramid level is described by a `WsiLevelFile`, a thumbnail by a `WsiThumbnailFile`, and a label or overview by a `WsiAssociatedFile`:
 
