@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `FrameGetter` and `FramesGetter` in `wsidicom.cache`, protocols for the functions that `get_tile_frame()` and `get_tile_frames()` of the frame caches read missing frames with.
 - `size` of the frame caches, the most bytes of frames the cache keeps, as given at creation or to `resize()`.
 - `ImageCriteria` in `wsidicom.instance`, describing images by type, samples per pixel and bits, with `ImageCriteria.select()` giving the value of the criteria that match an image best, and `Transcoding` in `wsidicom.codec`, encoder settings with their own transcoding mode.
+- `transcoding` of `WsiDicom.save()` and of the targets also takes a `Transcoding`, and a mapping from `ImageCriteria` to settings, encoders or `Transcoding`, to transcode images differently by type, samples per pixel and bits. Images no criteria match are copied as is.
 - Color images with 16 bits stored are opened, read and downsampled. Reading decoded image data from them is only supported with `as_array=True`.
 
 ### Changed

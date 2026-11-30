@@ -14,7 +14,7 @@
 
 import logging
 import os
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Executor
 from pathlib import Path
 from types import TracebackType
@@ -32,7 +32,7 @@ from pydicom.uid import UID
 from upath import UPath
 
 from wsidicom.cache import lru_cached_method
-from wsidicom.codec import Encoder
+from wsidicom.codec import Encoder, Transcoding
 from wsidicom.codec import Settings as EncoderSettings
 from wsidicom.config import Settings, use_settings
 from wsidicom.errors import (
@@ -53,7 +53,7 @@ from wsidicom.file.wsidicom_file_image_data import WsiDicomFileImageData
 from wsidicom.geometry import Point, PointMm, Region, RegionMm, Size, SizeMm
 from wsidicom.graphical_annotations import AnnotationInstance
 from wsidicom.group import Level, Thumbnail
-from wsidicom.instance import WsiDataset, WsiInstance
+from wsidicom.instance import ImageCriteria, WsiDataset, WsiInstance
 from wsidicom.metadata import WsiMetadata
 from wsidicom.metadata.uid_generator import CallableUidGenerator, UidGenerator
 from wsidicom.options import (
@@ -264,7 +264,13 @@ class WsiDicom:
         add_missing_levels: bool = False,
         regenerate_pyramid: bool = False,
         label: Image | str | Path | UPath | None = None,
-        transcoding: EncoderSettings | Encoder | None = None,
+        transcoding: (
+            EncoderSettings
+            | Encoder
+            | Transcoding
+            | Mapping[ImageCriteria, EncoderSettings | Encoder | Transcoding]
+            | None
+        ) = None,
         transcoding_mode: TranscodingMode = TranscodingMode.MATCH,
         file_options: dict[str, Any] | None = None,
         metadata: WsiMetadata | None = None,
@@ -322,12 +328,15 @@ class WsiDicom:
             level must be among the selected `include_levels`.
         label: Image | str | Path | UPath | None = None
             Optional label image to use instead of present label (if any).
-        transcoding: EncoderSettings | Encoder | None = None,
-            Optional settings or encoder for transcoding image data. If None, image data
-            will be copied as is.
+        transcoding: EncoderSettings | Encoder | Transcoding | Mapping | None = None
+            Optional settings, encoder or `Transcoding` for transcoding image data,
+            or a mapping from `ImageCriteria` to any of those, to transcode images
+            differently. If None, and for images no criteria match, image data will
+            be copied as is.
         transcoding_mode: TranscodingMode = TranscodingMode.MATCH
             Which images are transcoded with `transcoding`. By default those in
-            another transfer syntax than it, see `TranscodingMode`.
+            another transfer syntax than it, see `TranscodingMode`. A
+            `Transcoding` states the mode of its own settings.
         file_options: dict[str, Any] | None = None
             Optional options for saving files to output path.
         metadata: WsiMetadata | None = None

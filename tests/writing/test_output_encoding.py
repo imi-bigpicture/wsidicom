@@ -17,6 +17,7 @@
 import pytest
 from decoy import Decoy
 from pydicom.uid import (
+    JPEG2000,
     UID,
     JPEG2000Lossless,
     JPEGBaseline8Bit,
@@ -29,9 +30,11 @@ from wsidicom.codec import (
     Jpeg2kSettings,
     JpegSettings,
     Settings,
+    Transcoding,
 )
 from wsidicom.codec.recoder import JpegOptimizer
-from wsidicom.instance import ImageData
+from wsidicom.instance import ImageCriteria, ImageData
+from wsidicom.metadata import ImageType
 from wsidicom.options import TranscodingMode
 from wsidicom.writing.output_encoding import (
     CopiedEncoding,
@@ -90,7 +93,7 @@ class TestEncodingResolver:
 
         # Act & Assert
         with pytest.raises(ValueError, match="Can not save an image with 12 bits"):
-            resolver.resolve(image_data)
+            resolver.resolve(image_data, ImageType.VOLUME)
 
     def test_without_transcoder_tiles_are_copied(
         self, decoy: Decoy, jpeg_encoder: Encoder
@@ -100,7 +103,7 @@ class TestEncodingResolver:
         resolver = EncodingResolver(None, TranscodingMode.MATCH)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert encoding == CopiedEncoding(jpeg_encoder, JPEGBaseline8Bit)
@@ -115,7 +118,7 @@ class TestEncodingResolver:
         resolver = EncodingResolver(transcoder, TranscodingMode.MATCH)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert encoding == CopiedEncoding(transcoder, JPEGBaseline8Bit)
@@ -129,7 +132,7 @@ class TestEncodingResolver:
         resolver = EncodingResolver(transcoder, TranscodingMode.MATCH)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert isinstance(encoding, CopiedEncoding)
@@ -149,7 +152,7 @@ class TestEncodingResolver:
         resolver = EncodingResolver(transcoder, TranscodingMode.MATCH)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert isinstance(encoding, CopiedEncoding)
@@ -163,7 +166,7 @@ class TestEncodingResolver:
         resolver = EncodingResolver(jpeg_encoder, TranscodingMode.MATCH)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert encoding == TranscodedEncoding(jpeg_encoder, JPEGBaseline8Bit)
@@ -178,7 +181,7 @@ class TestEncodingResolver:
         resolver = EncodingResolver(settings, TranscodingMode.MATCH)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert isinstance(encoding, TranscodedEncoding)
@@ -194,7 +197,7 @@ class TestEncodingResolver:
         resolver = EncodingResolver(transcoder, TranscodingMode.ALWAYS)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert encoding == TranscodedEncoding(transcoder, JPEGBaseline8Bit)
@@ -209,7 +212,7 @@ class TestEncodingResolver:
         resolver = EncodingResolver(None, TranscodingMode.MATCH)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert encoding == TranscodedEncoding(jpeg_encoder, JPEGBaseline8Bit)
@@ -222,7 +225,7 @@ class TestEncodingResolver:
         resolver = EncodingResolver(jpeg_encoder, TranscodingMode.WHEN_REQUIRED)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert encoding == CopiedEncoding(jpeg_encoder, JPEG2000Lossless)
@@ -237,7 +240,7 @@ class TestEncodingResolver:
         resolver = EncodingResolver(jpeg_encoder, TranscodingMode.WHEN_REQUIRED)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert encoding == TranscodedEncoding(jpeg_encoder, JPEGBaseline8Bit)
@@ -252,7 +255,7 @@ class TestEncodingResolver:
 
         # Act & Assert
         with pytest.raises(ValueError, match="must match image data bits"):
-            resolver.resolve(image_data)
+            resolver.resolve(image_data, ImageType.VOLUME)
 
     def test_settings_are_adapted_to_each_pixel_format(
         self, decoy: Decoy, jpeg_encoder: Encoder
@@ -265,8 +268,8 @@ class TestEncodingResolver:
         resolver = EncodingResolver(Jpeg2kSettings(), TranscodingMode.MATCH)
 
         # Act
-        gray_encoder = resolver.resolve(gray).transcoder
-        color_encoder = resolver.resolve(color).transcoder
+        gray_encoder = resolver.resolve(gray, ImageType.VOLUME).transcoder
+        color_encoder = resolver.resolve(color, ImageType.VOLUME).transcoder
 
         # Assert
         assert gray_encoder is not None
@@ -284,7 +287,7 @@ class TestEncodingResolver:
         resolver = EncodingResolver(JpegSettings(), TranscodingMode.MATCH)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert isinstance(encoding, CopiedEncoding)
@@ -299,7 +302,7 @@ class TestEncodingResolver:
 
         # Act & Assert
         with pytest.raises(ValueError, match="must match image data bits"):
-            resolver.resolve(image_data)
+            resolver.resolve(image_data, ImageType.VOLUME)
 
     @pytest.mark.parametrize(
         "settings",
@@ -316,7 +319,7 @@ class TestEncodingResolver:
 
         # Act & Assert
         with pytest.raises(ValueError, match="must match image data bits"):
-            resolver.resolve(image_data)
+            resolver.resolve(image_data, ImageType.VOLUME)
 
 
 @pytest.mark.unittest
@@ -331,7 +334,7 @@ class TestEncodingResolverOptimizingJpeg:
         resolver = EncodingResolver(transcoder, TranscodingMode.MATCH)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert isinstance(encoding, RecodedEncoding)
@@ -348,7 +351,7 @@ class TestEncodingResolverOptimizingJpeg:
         resolver = EncodingResolver(transcoder, TranscodingMode.WHEN_REQUIRED)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert isinstance(encoding, RecodedEncoding)
@@ -363,7 +366,7 @@ class TestEncodingResolverOptimizingJpeg:
         resolver = EncodingResolver(transcoder, TranscodingMode.MATCH)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         settings = encoding.generated_tiles_encoder.settings
@@ -384,10 +387,115 @@ class TestEncodingResolverOptimizingJpeg:
         resolver = EncodingResolver(transcoder, TranscodingMode.MATCH)
 
         # Act
-        encoding = resolver.resolve(image_data)
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
 
         # Assert
         assert isinstance(encoding, TranscodedEncoding)
         settings = encoding.generated_tiles_encoder.settings
         assert isinstance(settings, JpegSettings)
         assert settings.optimize
+
+
+@pytest.mark.unittest
+class TestEncodingResolverByCriteria:
+    @pytest.mark.parametrize(
+        ["image_type", "bits", "samples_per_pixel", "expected_transfer_syntax"],
+        [
+            (ImageType.VOLUME, 8, 3, JPEG2000),
+            (ImageType.VOLUME, 16, 1, JPEG2000Lossless),
+            (ImageType.LABEL, 8, 3, JPEGBaseline8Bit),
+        ],
+    )
+    def test_sources_are_transcoded_by_the_criteria_they_match(
+        self,
+        decoy: Decoy,
+        jpeg_encoder: Encoder,
+        image_type: ImageType,
+        bits: int,
+        samples_per_pixel: int,
+        expected_transfer_syntax: UID,
+    ) -> None:
+        # Arrange
+        # The label matches no criteria, and so keeps its transfer syntax.
+        image_data = create_image_data(
+            decoy,
+            jpeg_encoder,
+            JPEGBaseline8Bit,
+            bits=bits,
+            samples_per_pixel=samples_per_pixel,
+        )
+        resolver = EncodingResolver(
+            {
+                ImageCriteria(image_type=ImageType.VOLUME): Jpeg2kSettings(),
+                ImageCriteria(ImageType.VOLUME, bits=16): Jpeg2kSettings(levels=0),
+            },
+            TranscodingMode.MATCH,
+        )
+
+        # Act
+        encoding = resolver.resolve(image_data, image_type)
+
+        # Assert
+        assert encoding.transfer_syntax == expected_transfer_syntax
+
+    @pytest.mark.parametrize(
+        ["mode", "own_mode", "expected"],
+        [
+            (TranscodingMode.MATCH, TranscodingMode.ALWAYS, TranscodedEncoding),
+            (TranscodingMode.ALWAYS, TranscodingMode.WHEN_REQUIRED, CopiedEncoding),
+        ],
+    )
+    @pytest.mark.parametrize("by_criteria", [False, True])
+    def test_mode_of_transcoding_overrides_mode_of_resolver(
+        self,
+        decoy: Decoy,
+        jpeg_encoder: Encoder,
+        mode: TranscodingMode,
+        own_mode: TranscodingMode,
+        expected: type,
+        by_criteria: bool,
+    ) -> None:
+        # Arrange
+        image_data = create_image_data(decoy, jpeg_encoder, JPEGBaseline8Bit)
+        transcoding = Transcoding(JpegSettings(), own_mode)
+        resolver = EncodingResolver(
+            {ImageCriteria(): transcoding} if by_criteria else transcoding, mode
+        )
+
+        # Act
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
+
+        # Assert
+        assert isinstance(encoding, expected)
+
+    def test_matched_encoder_transcodes_the_source(
+        self, decoy: Decoy, jpeg_encoder: Encoder, jpeg_2000_encoder: Encoder
+    ) -> None:
+        # Arrange
+        image_data = create_image_data(decoy, jpeg_encoder, JPEGBaseline8Bit)
+        resolver = EncodingResolver(
+            {ImageCriteria(): jpeg_2000_encoder}, TranscodingMode.MATCH
+        )
+
+        # Act
+        encoding = resolver.resolve(image_data, ImageType.VOLUME)
+
+        # Assert
+        assert encoding == TranscodedEncoding(
+            jpeg_2000_encoder, jpeg_2000_encoder.transfer_syntax
+        )
+
+    def test_matched_settings_that_can_not_encode_the_source_raise(
+        self, decoy: Decoy, jpeg_2000_encoder: Encoder
+    ) -> None:
+        # Arrange
+        image_data = create_image_data(
+            decoy, jpeg_2000_encoder, JPEG2000Lossless, bits=16, samples_per_pixel=1
+        )
+        resolver = EncodingResolver(
+            {ImageCriteria(): JpegSettings()}, TranscodingMode.MATCH
+        )
+
+        # Act & Assert
+        with pytest.raises(ValueError, match="must match image data bits"):
+            resolver.resolve(image_data, ImageType.VOLUME)

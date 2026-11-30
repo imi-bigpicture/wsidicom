@@ -13,12 +13,13 @@
 #    limitations under the License.
 
 from abc import ABCMeta, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from types import TracebackType
 from typing import Self
 
-from wsidicom.codec import Encoder
+from wsidicom.codec import Encoder, Transcoding
 from wsidicom.codec import Settings as EncoderSettings
+from wsidicom.instance import ImageCriteria
 from wsidicom.metadata.uid_generator import UidGenerator
 from wsidicom.options import TranscodingMode
 from wsidicom.series import Labels, Overviews, Pyramids
@@ -40,7 +41,13 @@ class Target(metaclass=ABCMeta):
         include_levels: Sequence[int] | None = None,
         add_missing_levels: bool = False,
         regenerate_pyramid: bool = False,
-        transcoding: EncoderSettings | Encoder | None = None,
+        transcoding: (
+            EncoderSettings
+            | Encoder
+            | Transcoding
+            | Mapping[ImageCriteria, EncoderSettings | Encoder | Transcoding]
+            | None
+        ) = None,
         transcoding_mode: TranscodingMode = TranscodingMode.MATCH,
     ) -> None:
         """Initiate a target.
@@ -63,12 +70,15 @@ class Target(metaclass=ABCMeta):
             If to re-derive every non-base level by downsampling from the base
             level instead of reading the source's stored pyramid. Orthogonal to
             `add_missing_levels`.
-        transcoding: EncoderSettings | Encoder | None = None
-            Optional settings or encoder for transcoding image data. If None, image data
-            will be copied as is.
+        transcoding: EncoderSettings | Encoder | Transcoding | Mapping | None = None
+            Optional settings, encoder or `Transcoding` for transcoding image data,
+            or a mapping from `ImageCriteria` to any of those, to transcode images
+            differently. If None, and for images no criteria match, image data will
+            be copied as is.
         transcoding_mode: TranscodingMode = TranscodingMode.MATCH
             Which images are transcoded with `transcoding`. By default those in
-            another transfer syntax than it, see `TranscodingMode`.
+            another transfer syntax than it, see `TranscodingMode`. A
+            `Transcoding` states the mode of its own settings.
         """
         self._uid_generator = uid_generator
         self._workers = workers
