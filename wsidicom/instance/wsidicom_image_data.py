@@ -83,6 +83,24 @@ class WsiDicomImageData(ImageData, metaclass=ABCMeta):
         for frame in self._get_tile_frames(frame_indices):
             yield self.decoder.decode(frame)
 
+    def _decode_encoded_tile_frame(self, frame_index: int) -> np.ndarray:
+        """Return the pixels of a frame to cache as decoded.
+
+        The frame is read as one to serve as an encoded tile, so that an image data
+        that caches those reads it only once for both.
+        """
+        return self.decoder.decode(self._get_encoded_tile_frame(frame_index))
+
+    def _decode_encoded_tile_frames(
+        self, frame_indices: Iterable[int]
+    ) -> Iterator[np.ndarray]:
+        """Return the pixels of frames to cache as decoded.
+
+        See `_decode_encoded_tile_frame()`.
+        """
+        for frame in self._get_encoded_tile_frames(list(frame_indices)):
+            yield self.decoder.decode(frame)
+
     @cached_property
     def tiles(self) -> TileIndex:
         """Return tile index for image."""
@@ -198,7 +216,8 @@ class WsiDicomImageData(ImageData, metaclass=ABCMeta):
         path: str
             Optical path.
         cache: bool = True
-            Whether to cache the decoded tile.
+            Whether to cache the decoded tile. An image data that caches encoded
+            frames, as of DICOMweb, then also reads the tile through that cache.
 
         Returns
         -------
@@ -213,7 +232,7 @@ class WsiDicomImageData(ImageData, metaclass=ABCMeta):
         return self._decoded_frame_cache.get_tile_frame(
             self._cache_id,
             frame_index,
-            self._get_decoded_tile_frame,
+            self._decode_encoded_tile_frame,
         )
 
     def get_decoded_tiles(
@@ -230,7 +249,7 @@ class WsiDicomImageData(ImageData, metaclass=ABCMeta):
             frames = self._decoded_frame_cache.get_tile_frames(
                 self._cache_id,
                 wanted,
-                self._get_decoded_tile_frames,
+                self._decode_encoded_tile_frames,
             )
         else:
             frames = self._get_decoded_tile_frames(wanted)

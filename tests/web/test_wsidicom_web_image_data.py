@@ -86,6 +86,19 @@ class TestWsiDicomWebImageData:
         else:
             image_data.get_encoded_tile(tile, z, path)
 
+    @staticmethod
+    def read_decoded(
+        image_data: WsiDicomWebImageData, batch: bool, cache: bool = True
+    ) -> None:
+        """Read the first tile as decoded."""
+        tile = Point(0, 0)
+        z = image_data.default_z
+        path = image_data.default_path
+        if batch:
+            list(image_data.get_decoded_tiles([tile], z, path, cache))
+        else:
+            image_data.get_decoded_tile(tile, z, path, cache)
+
     def test_batch_of_cached_encoded_tiles_is_not_requested(
         self, image_data: WsiDicomWebImageData, requests: list[list[int]]
     ) -> None:
@@ -98,3 +111,51 @@ class TestWsiDicomWebImageData:
 
         # Assert
         assert requests == []
+
+    @pytest.mark.parametrize("batch", [False, True])
+    def test_tile_read_encoded_then_decoded_is_requested_once(
+        self,
+        image_data: WsiDicomWebImageData,
+        requests: list[list[int]],
+        batch: bool,
+    ) -> None:
+        # Arrange
+        self.read_encoded(image_data, batch)
+
+        # Act
+        self.read_decoded(image_data, batch)
+
+        # Assert
+        assert requests == [[1]]
+
+    @pytest.mark.parametrize("batch", [False, True])
+    def test_tile_read_decoded_then_encoded_is_requested_once(
+        self,
+        image_data: WsiDicomWebImageData,
+        requests: list[list[int]],
+        batch: bool,
+    ) -> None:
+        # Arrange
+        self.read_decoded(image_data, batch)
+
+        # Act
+        self.read_encoded(image_data, batch)
+
+        # Assert
+        assert requests == [[1]]
+
+    @pytest.mark.parametrize("batch", [False, True])
+    def test_tile_read_decoded_without_cache_is_not_kept_encoded(
+        self,
+        image_data: WsiDicomWebImageData,
+        requests: list[list[int]],
+        batch: bool,
+    ) -> None:
+        # Arrange
+        self.read_decoded(image_data, batch, cache=False)
+
+        # Act
+        self.read_encoded(image_data, batch)
+
+        # Assert
+        assert requests == [[1], [1]]
