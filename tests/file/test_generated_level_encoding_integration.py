@@ -32,6 +32,7 @@ from pydicom.uid import (
     JPEGBaseline8Bit,
 )
 
+from tests.conftest import BASE_PIXEL_SPACING, TILE_SIZE, SyntheticImageData
 from wsidicom import WsiDicom
 from wsidicom.codec import Channels, Encoder, Jpeg2kSettings, JpegSettings, Transcoding
 from wsidicom.codec.settings import (
@@ -46,11 +47,11 @@ from wsidicom.config import Settings as WsiDicomSettings
 from wsidicom.config import use_settings
 from wsidicom.downsampler import Cv2Downsampler, KernelsDownsampler
 from wsidicom.file import OffsetTableType, WsiDicomFileTarget
-from wsidicom.geometry import Point, Size, SizeMm
+from wsidicom.geometry import Point, SizeMm
 from wsidicom.group import Level
-from wsidicom.instance import ImageCriteria, ImageData, TileType, WsiInstance
+from wsidicom.instance import ImageCriteria, TileType, WsiInstance
 from wsidicom.instance.numpy_image_data import NumpyImageData
-from wsidicom.metadata import ImageCoordinateSystem, ImageType, LossyCompression
+from wsidicom.metadata import ImageType
 from wsidicom.metadata.uid_generator import CallableUidGenerator
 from wsidicom.options import (
     DownsamplerOption,
@@ -61,83 +62,9 @@ from wsidicom.series import Labels, Pyramid, Pyramids
 
 IMAGE_SIZE = 1024
 """Width and height of the base level, giving levels 0 to 3."""
-TILE_SIZE = 128
-"""Width and height of the tiles."""
-BASE_PIXEL_SPACING = 0.0005
-"""Pixel spacing of the base level, in mm."""
 DEEP_IMAGE_SIZE = 5 * TILE_SIZE
 """Width and height of the 16-bit base level. Five tiles, so that the level above
 has tiles that are partly outside of the image."""
-
-
-class SyntheticImageData(ImageData):
-    """Tiled image data of pixels held in memory, encoded with an encoder."""
-
-    def __init__(self, pixels: np.ndarray, encoder: Encoder, scale: int) -> None:
-        super().__init__(encoder)
-        self._pixels = pixels
-        self._scale = scale
-
-    @property
-    def transfer_syntax(self) -> UID:
-        return self.encoder.transfer_syntax
-
-    @property
-    def image_size(self) -> Size:
-        return Size(self._pixels.shape[1], self._pixels.shape[0])
-
-    @property
-    def tile_size(self) -> Size:
-        return Size(TILE_SIZE, TILE_SIZE)
-
-    @property
-    def pixel_spacing(self) -> SizeMm:
-        spacing = BASE_PIXEL_SPACING * self._scale
-        return SizeMm(spacing, spacing)
-
-    @property
-    def imaged_size(self) -> SizeMm | None:
-        return None
-
-    @property
-    def samples_per_pixel(self) -> int:
-        return 3
-
-    @property
-    def photometric_interpretation(self) -> str:
-        return self.encoder.photometric_interpretation
-
-    @property
-    def bits(self) -> int:
-        return self._pixels.dtype.itemsize * 8
-
-    @property
-    def image_coordinate_system(self) -> ImageCoordinateSystem | None:
-        return None
-
-    @property
-    def thread_safe(self) -> bool:
-        return True
-
-    @property
-    def lossy_compression(self) -> list[LossyCompression] | None:
-        if self.encoder.lossy_method is None:
-            return None
-        return [LossyCompression(self.encoder.lossy_method, 10.0)]
-
-    @property
-    def transcoder(self) -> Encoder | None:
-        return None
-
-    def get_decoded_tile(
-        self, tile_point: Point, z: float, path: str, cache: bool = True
-    ) -> np.ndarray:
-        y = tile_point.y * TILE_SIZE
-        x = tile_point.x * TILE_SIZE
-        return self._pixels[y : y + TILE_SIZE, x : x + TILE_SIZE]
-
-    def get_encoded_tile(self, tile: Point, z: float, path: str) -> bytes:
-        return self.encoder.encode(self.get_decoded_tile(tile, z, path))
 
 
 @pytest.mark.integration
