@@ -96,7 +96,7 @@ class TestPyramidFileWriterHelpers:
             )
 
     def test_source_level_of_skips_a_stored_level_that_is_not_read(self) -> None:
-        """A stored level that is not written is not read, so is not derived from.
+        """A stored level that is not read is not derived from.
 
         Regression: level 5 was derived from the stored level 4 even when level 4
         was not among the written levels, so nothing ever fed its accumulator.
@@ -116,6 +116,31 @@ class TestPyramidFileWriterHelpers:
             PyramidFileWriter._source_level_of(
                 3, 0, read_levels={4}, regenerate_pyramid=False
             )
+
+    @pytest.mark.parametrize(
+        ["included_levels", "source_levels", "expected"],
+        [
+            ([], {0, 2}, set()),
+            ([0, 1, 2, 3], {0, 2}, {0, 2}),
+            # Level 5 is derived from the written level 0, so 4 is not read.
+            ([0, 5], {0, 2, 4}, {0}),
+            ([3], {0}, {0}),
+            ([3], {0, 2, 4}, {2}),
+            ([1, 5], {0, 2, 4}, {0, 4}),
+        ],
+    )
+    def test_levels_to_read(
+        self,
+        included_levels: list[int],
+        source_levels: set[int],
+        expected: set[int],
+    ) -> None:
+        """A source level is read if written, or if a written level needs it."""
+        # Act
+        read_levels = PyramidFileWriter._levels_to_read(included_levels, source_levels)
+
+        # Assert
+        assert read_levels == expected
 
 
 @pytest.mark.unittest
@@ -413,6 +438,85 @@ class TestPyramidFileWriterIntegration:
             assert len(saved_pyramid) == expected_lowest_single_tile + 1
             assert saved_pyramid[-1].size.all_less_than_or_equal(
                 saved_pyramid.tile_size
+            )
+
+    @pytest.mark.parametrize("wsi_name", WsiTestDefinitions.wsi_names("full"))
+    @pytest.mark.parametrize(
+        ["stored_levels", "written_level", "regenerate_pyramid"],
+        [
+            ([0], 1, False),
+            ([0], 2, False),
+            ([0], 2, True),
+            ([0, 2], 1, False),
+            ([0, 2], 3, False),
+            ([0, 2], 2, True),
+        ],
+    )
+    def test_write_only_a_level_derived_from_an_unwritten_level(
+        self,
+        stored_levels: list[int],
+        written_level: int,
+        regenerate_pyramid: bool,
+        wsi_name: str,
+        wsi_factory: Callable[[str], WsiDicom],
+        tmp_path: Path,
+        uid_generator: UidGenerator,
+    ) -> None:
+        """A level is the same when the level it is derived from is not written."""
+        # Arrange - all levels written, to compare the single written level with
+        wsi = wsi_factory(wsi_name)
+        levels = wsi.pyramids[0]
+        if not set(stored_levels) <= {level.level for level in levels}:
+            pytest.skip("does not have the levels to store")
+        pyramid = Pyramid([levels.get(level) for level in stored_levels], [])
+        if pyramid.lowest_single_tile_level < written_level:
+            pytest.skip("too small to have the level to write")
+        all_path = tmp_path / "all"
+        PyramidFileWriter(
+            pyramid=pyramid,
+            pyramid_index=0,
+            output_path=UPath(all_path),
+            uid_generator=uid_generator,
+            encoding_resolver=EncodingResolver(None, TranscodingMode.MATCH),
+            max_threads=4,
+            offset_table=OffsetTableType.BASIC,
+            regenerate_pyramid=regenerate_pyramid,
+        ).write()
+        selected_path = tmp_path / "selected"
+
+        # Act - with missing levels added, the index of a level is its level
+        created_files = PyramidFileWriter(
+            pyramid=pyramid,
+            pyramid_index=0,
+            output_path=UPath(selected_path),
+            uid_generator=uid_generator,
+            encoding_resolver=EncodingResolver(None, TranscodingMode.MATCH),
+            max_threads=4,
+            offset_table=OffsetTableType.BASIC,
+            include_levels=[written_level],
+            regenerate_pyramid=regenerate_pyramid,
+        ).write()
+
+        # Assert
+        assert len(created_files) == 1
+        with (
+            WsiDicom.open(all_path) as all_levels,
+            WsiDicom.open(selected_path) as selected,
+        ):
+            expected = all_levels.pyramids[0].get(written_level)
+            actual = selected.pyramids[0][0]
+            assert actual.size == expected.size
+            expected_data = expected.default_instance.image_data
+            actual_data = actual.default_instance.image_data
+            positions = [
+                Point(x, y)
+                for y in range(expected_data.tiled_size.height)
+                for x in range(expected_data.tiled_size.width)
+            ]
+            z = expected_data.focal_planes[0]
+            path = expected_data.optical_paths[0]
+            assert list(actual_data.get_encoded_tiles(positions, z, path)) == list(
+                expected_data.get_encoded_tiles(positions, z, path)
             )
 
     @pytest.mark.parametrize("wsi_name", WsiTestDefinitions.wsi_names("full"))

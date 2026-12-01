@@ -326,8 +326,7 @@ class WsiDicom:
             instead of being read from the source's stored pyramid. Orthogonal
             to `add_missing_levels`: combine with it to rebuild a complete
             pyramid up to the single tile level (e.g. to replace a source's
-            pyramid with consistently downsampled levels). When set, the base
-            level must be among the selected `include_levels`.
+            pyramid with consistently downsampled levels).
         label: Image | str | Path | UPath | None = None
             Optional label image to use instead of present label (if any).
         transcoding: EncoderSettings | Encoder | Transcoding | Mapping | None = None

@@ -85,6 +85,11 @@ from wsidicom.writing.pyramid_tile_accumulator import (
     PyramidTileAccumulator,
     WritingPyramidTileAccumulator,
 )
+from wsidicom.writing.source_level_readers import (
+    FeedingSourceLevelReader,
+    SourceLevelReader,
+    SubmittingSourceLevelReader,
+)
 from wsidicom.writing.tile_cache import ByteBudgetTileCache, DictTileCache, TileCache
 from wsidicom.writing.tile_readers import (
     EncodedTileReader,
@@ -386,6 +391,16 @@ class EncodedLevelWriter:
 
     None if the tiles keep the encoding of the source.
     """
+
+
+@dataclass(frozen=True)
+class LevelChain:
+    """A source level reader and the writers of the levels produced from it."""
+
+    source_reader: SourceLevelReader
+    """Reader of the source level, written or not."""
+    level_writers: Sequence[EncodedLevelWriter]
+    """Writers of the written levels, lowest level first."""
 
 
 class PartSink(metaclass=ABCMeta):
@@ -1024,13 +1039,18 @@ class PyramidFileWriter(BaseFileWriter):
             level_writers: list[PyramidLevelWriter] = []
             file_writers: list[InstanceFileWriter] = []
             try:
-                encoded_level_writers = self._build_level_writers(
+                level_chains = self._build_level_chains(
                     self._pyramid.pyramid_indices,
                     block_downsampler,
                     encoder_pool,
                     temp_dir,
                     token,
                 )
+                encoded_level_writers = [
+                    encoded_level_writer
+                    for level_chain in level_chains
+                    for encoded_level_writer in level_chain.level_writers
+                ]
                 level_writers = [
                     encoded_level_writer.level_writer
                     for encoded_level_writer in encoded_level_writers
@@ -1051,16 +1071,14 @@ class PyramidFileWriter(BaseFileWriter):
                     encoded_level_writer.level_writer.start(file_writer)
                 encoder_pool.start()
 
-                source_level_writers = [
-                    level_writer
-                    for level_writer in level_writers
-                    if isinstance(level_writer, SourcePyramidLevelWriter)
+                source_readers = [
+                    level_chain.source_reader for level_chain in level_chains
                 ]
                 source_pool_workers = self._source_workers or self._max_threads
                 if not all(
                     image_data.thread_safe
-                    for level_writer in source_level_writers
-                    for image_data in level_writer.source_image_data
+                    for source_reader in source_readers
+                    for image_data in source_reader.source_image_data
                 ):
                     source_pool_workers = 1
                 with ThreadPoolExecutor(
@@ -1069,11 +1087,11 @@ class PyramidFileWriter(BaseFileWriter):
                 ) as source_pool:
                     pool = ReadExecutor(source_pool_workers, source_pool)
                     if source_pool_workers == 1:
-                        for level_writer in source_level_writers:
-                            level_writer.run(pool, self._max_threads * 2)
+                        for source_reader in source_readers:
+                            source_reader.run(pool, self._max_threads * 2)
                     else:
-                        self._run_source_level_writers_in_threads(
-                            source_level_writers, pool, token
+                        self._run_source_level_readers_in_threads(
+                            source_readers, pool, token
                         )
 
                 self._finalize_writers(
@@ -1108,26 +1126,36 @@ class PyramidFileWriter(BaseFileWriter):
         finally:
             self._cleanup_temp(temp_dir)
 
-    def _build_level_writers(
+    def _build_level_chains(
         self,
         present_levels: Sequence[int],
         block_downsampler: BlockDownsampler,
         encoder_pool: EncoderPool,
         temp_dir: UPath,
         token: CancellationToken,
-    ) -> list[EncodedLevelWriter]:
-        """Build PyramidLevelWriters for all included levels.
+    ) -> list[LevelChain]:
+        """Build the chains that produce the included levels.
 
-        Iterates levels from highest to lowest. Generated levels are created
-        first (with accumulator chain wiring), then source levels get tile
-        readers referencing the next generated level above them.
+        The focal planes, optical paths and encoding of a level are those of the
+        source level it is read or downsampled from, so may differ between levels.
 
-        Each instance's focal planes and optical paths are taken from the source
-        level it is read from or downsampled from — not from the base — so levels
-        that differ (e.g. fewer focal planes on downsampled levels) are each
-        written with their own, with no uniform-membership requirement across
-        levels. Likewise the encoding of each level is resolved from the source
-        level it is read from or downsampled from.
+        Parameters
+        ----------
+        present_levels: Sequence[int]
+            Levels stored in the source, ascending.
+        block_downsampler: BlockDownsampler
+            Downsampler of the generated levels.
+        encoder_pool: EncoderPool
+            Shared pool for encode work.
+        temp_dir: UPath
+            Directory for cached tiles.
+        token: CancellationToken
+            Shared cancellation token.
+
+        Returns
+        -------
+        list[LevelChain]
+            Chains of all buckets.
         """
         # Determine which levels to build
         highest_in_file = present_levels[-1]
@@ -1147,31 +1175,15 @@ class PyramidFileWriter(BaseFileWriter):
             if level_index in selected_levels
         ]
 
-        # Which levels are read from the source. Normally every natively
+        # Which levels can be read from the source. Normally every natively
         # present level; when regenerating, only the base, so all other written
-        # levels are re-derived by downsampling from it. The base must be read
-        # to feed that downsampling, so it has to be among the included levels
-        # whenever any higher level is written (we only read what we write).
+        # levels are re-derived by downsampling from it.
         base_level_index = present_levels[0]
         if self._regenerate_pyramid:
             source_levels = {base_level_index}
-            if (
-                any(level != base_level_index for level in included_levels)
-                and base_level_index not in included_levels
-            ):
-                raise ValueError(
-                    "regenerate_pyramid requires the base level to be included "
-                    "(it is the source every other level is downsampled from); "
-                    f"include_levels selected {included_levels} without the "
-                    f"base level {base_level_index}."
-                )
         else:
             source_levels = set(present_levels)
-
-        # Levels actually read from the source: those it stores natively that are
-        # also written. A stored level that is not written is not read either, and
-        # is re-derived by downsampling like any other generated level.
-        read_levels = source_levels & set(included_levels)
+        read_levels = self._levels_to_read(included_levels, source_levels)
 
         # Each generated level is downsampled from the level directly below it, so
         # the cascade needs an accumulator for every level between a written level
@@ -1187,7 +1199,7 @@ class PyramidFileWriter(BaseFileWriter):
                 level_index, base_level_index, read_levels, self._regenerate_pyramid
             )
             cascade_levels.update(range(source_level + 1, level_index + 1))
-        build_levels = sorted(set(included_levels) | cascade_levels)
+        build_levels = sorted(set(included_levels) | read_levels | cascade_levels)
 
         # A cascade segment is a read level together with the generated levels
         # derived from it, up to the next read level. Every level in a segment
@@ -1197,7 +1209,7 @@ class PyramidFileWriter(BaseFileWriter):
         # instance-split bucket) is an independent cascade chain, producing one
         # instance per written level in the segment.
         tile_cache = self._create_tile_cache(temp_dir)
-        level_writers: list[EncodedLevelWriter] = []
+        level_chains: list[LevelChain] = []
         read_levels_sorted = sorted(read_levels)
         for segment_position, read_level in enumerate(read_levels_sorted):
             next_read_level = (
@@ -1215,7 +1227,7 @@ class PyramidFileWriter(BaseFileWriter):
                 source_group
             ):
                 for planes, paths in self._split_planes_paths(partition):
-                    level_writers.extend(
+                    level_chains.append(
                         self._build_bucket_chain(
                             segment_levels=segment_levels,
                             read_level=read_level,
@@ -1231,7 +1243,7 @@ class PyramidFileWriter(BaseFileWriter):
                         )
                     )
 
-        return level_writers
+        return level_chains
 
     def _build_bucket_chain(
         self,
@@ -1247,46 +1259,41 @@ class PyramidFileWriter(BaseFileWriter):
         encoder_pool: EncoderPool,
         tile_cache: TileCache,
         token: CancellationToken,
-    ) -> list[EncodedLevelWriter]:
+    ) -> LevelChain:
         """Build the cascade chain for one instance-split bucket of one segment.
 
-        Walks the segment's levels from highest to lowest: each generated level
-        creates an accumulator chained to the one above, the source (read) level
-        at the bottom gets a tile reader feeding that chain, and gap-bridging
-        levels get an intermediate accumulator with no writer. The encoding of
-        the tiles is resolved from the read level.
+        The reader of the source level feeds a chain of accumulators, one for
+        each level above it. Only the included levels get a writer.
 
         Parameters
         ----------
         segment_levels: Sequence[int]
-            Build levels of this segment (the read level and the generated levels
-            derived from it), ascending.
+            The read level and the levels derived from it, ascending.
         read_level: int
-            The segment's source level, read from the source and downsampled from.
+            The source level of the segment.
         source_group: Level
-            The group of `read_level`, supplying tiles, tiled size, and the base
-            dataset for each instance.
+            The level of `read_level` in the source.
         planes: Sequence[float]
             Focal planes of this bucket.
         paths: Sequence[str]
             Optical paths of this bucket.
         included_levels: Sequence[int]
-            Levels an instance is written for; others only bridge the cascade.
+            Levels to write.
         read_levels: set[int]
-            All levels read from the source, used to detect chain starts.
+            All levels read from the source.
         block_downsampler: BlockDownsampler
-            Downsampler the generated levels are downsampled with.
+            Downsampler of the generated levels.
         encoder_pool: EncoderPool
-            Shared pool the accumulators and readers submit encode work to.
+            Shared pool for encode work.
         tile_cache: TileCache
-            Shared tile cache for the written levels.
+            Shared tile cache of the written levels.
         token: CancellationToken
             Shared cancellation token.
 
         Returns
         -------
-        list[EncodedLevelWriter]
-            Writers for this bucket's written levels, lowest level first.
+        LevelChain
+            Chain of this bucket.
         """
         source_instance = source_group.instance_at(paths[0], planes[0])
         encoding = self._encoding_resolver.resolve(
@@ -1302,10 +1309,28 @@ class PyramidFileWriter(BaseFileWriter):
         # writers are built after the loop, once every accumulator below them
         # exists.
         generated: list[tuple[int, WsiDataset, Size]] = []
+        source_reader: SourceLevelReader | None = None
         for level_index in reversed(segment_levels):
             in_source = level_index == read_level
             is_written = level_index in included_levels
             scale = 1 if in_source else int(2 ** (level_index - read_level))
+
+            if in_source and not is_written:
+                # Read only to downsample from, so it needs neither a dataset nor
+                # an instance. A level is only read for this if a written level is
+                # derived from it, so there is an accumulator to feed.
+                assert next_accumulator is not None
+                source_reader = FeedingSourceLevelReader(
+                    level_index,
+                    source_group,
+                    source_group.tiled_size,
+                    next_accumulator,
+                    self._chunk_size,
+                    planes,
+                    paths,
+                    token,
+                )
+                continue
 
             if not is_written:
                 # Bridges a gap in the cascade; no instance is written for it, so
@@ -1375,14 +1400,22 @@ class PyramidFileWriter(BaseFileWriter):
                     level_index=level_index,
                     dataset=dataset,
                     tile_cache=tile_cache,
-                    source_group=source_group,
                     tiled_size=tiled_size,
-                    tile_reader=tile_reader,
                     queue_maxsize=self._queue_maxsize,
-                    chunk_size=self._chunk_size,
                     focal_planes=planes,
                     optical_paths=paths,
                     token=token,
+                )
+                source_reader = SubmittingSourceLevelReader(
+                    level_index,
+                    source_group,
+                    tiled_size,
+                    tile_reader,
+                    source_level_writer.tile_queue,
+                    self._chunk_size,
+                    planes,
+                    paths,
+                    token,
                 )
                 bucket_writers[level_index] = EncodedLevelWriter(
                     source_level_writer,
@@ -1436,7 +1469,42 @@ class PyramidFileWriter(BaseFileWriter):
                 encoding.generated_tiles_encoder,
             )
 
-        return [bucket_writers[level_index] for level_index in sorted(bucket_writers)]
+        assert source_reader is not None
+        return LevelChain(
+            source_reader,
+            [bucket_writers[level_index] for level_index in sorted(bucket_writers)],
+        )
+
+    @staticmethod
+    def _levels_to_read(
+        included_levels: Sequence[int], source_levels: set[int]
+    ) -> set[int]:
+        """Return the levels to read from the source.
+
+        The written source levels, and for each written level with none of these
+        below it, the closest source level below it.
+
+        Parameters
+        ----------
+        included_levels: Sequence[int]
+            Levels to write.
+        source_levels: set[int]
+            Levels that can be read from the source.
+
+        Returns
+        -------
+        set[int]
+            Levels to read.
+        """
+        written_source_levels = source_levels & set(included_levels)
+        unwritten_source_levels: set[int] = set()
+        for level_index in included_levels:
+            if any(written <= level_index for written in written_source_levels):
+                continue
+            levels_below = [level for level in source_levels if level < level_index]
+            if levels_below:
+                unwritten_source_levels.add(max(levels_below))
+        return written_source_levels | unwritten_source_levels
 
     @staticmethod
     def _source_level_of(
@@ -1447,9 +1515,7 @@ class PyramidFileWriter(BaseFileWriter):
     ) -> int:
         """Return the level a generated level is downsampled from.
 
-        When regenerating, always the base. Otherwise the closest level below it
-        that is actually read from the source: a level the source stores but that
-        is not written is not read either, so it cannot be downsampled from.
+        The base when regenerating, otherwise the closest read level below it.
 
         Parameters
         ----------
@@ -1619,32 +1685,37 @@ class PyramidFileWriter(BaseFileWriter):
         for concatenation_writer in file_writers:
             concatenation_writer.close()
 
-    def _run_source_level_writers_in_threads(
+    def _run_source_level_readers_in_threads(
         self,
-        source_level_writers: list[SourcePyramidLevelWriter],
+        source_readers: Sequence[SourceLevelReader],
         pool: ReadExecutor,
         token: CancellationToken,
     ) -> None:
-        """Run each source level writer in its own thread.
+        """Run each source level reader in its own thread.
 
-        A producer that fails cancels the shared token (first failure wins); a
-        producer that observes an already-cancelled token exits quietly via
-        `Cancelled`. After all producers join, the first recorded cause is
-        re-raised.
+        The first failure cancels the token, and is re-raised when all threads have
+        joined.
+
+        Parameters
+        ----------
+        source_readers: Sequence[SourceLevelReader]
+            Readers to run.
+        pool: ReadExecutor
+            Pool the batches are read on.
+        token: CancellationToken
+            Shared cancellation token.
         """
 
-        def make_wrapper(
-            level_writer: SourcePyramidLevelWriter,
-        ) -> Callable[[], None]:
+        def make_wrapper(source_reader: SourceLevelReader) -> Callable[[], None]:
             def wrapper() -> None:
                 try:
-                    level_writer.run(pool, self._max_threads * 2)
+                    source_reader.run(pool, self._max_threads * 2)
                 except Cancelled:
                     # Token already cancelled by another worker; exit quietly.
                     pass
                 except Exception as error:
                     logger.error(
-                        f"Producer thread Producer-L{level_writer.level_index} "
+                        f"Producer thread Producer-L{source_reader.level_index} "
                         f"failed: {error}"
                     )
                     token.cancel(error)
@@ -1653,10 +1724,10 @@ class PyramidFileWriter(BaseFileWriter):
 
         threads = [
             Thread(
-                target=make_wrapper(level_writer),
-                name=f"Producer-L{level_writer.level_index}",
+                target=make_wrapper(source_reader),
+                name=f"Producer-L{source_reader.level_index}",
             )
-            for level_writer in source_level_writers
+            for source_reader in source_readers
         ]
         for thread in threads:
             thread.start()
