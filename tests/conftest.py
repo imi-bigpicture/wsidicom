@@ -26,6 +26,7 @@ from pathlib import Path
 from random import Random
 from typing import Any
 
+import numpy as np
 import pytest
 from dicomweb_client import DICOMfileClient
 from pydicom.dataset import Dataset, FileMetaDataset
@@ -41,10 +42,12 @@ from pydicom.uid import (
 
 from tests.file.io.test_wsidicom_writer import WsiDicomTestImageData
 from wsidicom import WsiDicom
+from wsidicom.codec import Encoder
 from wsidicom.config import get_settings
 from wsidicom.file import OffsetTableType
-from wsidicom.geometry import Size
-from wsidicom.instance import TileType
+from wsidicom.geometry import Point, Size, SizeMm
+from wsidicom.instance import ImageData, TileType
+from wsidicom.metadata import ImageCoordinateSystem, LossyCompression
 from wsidicom.metadata.uid_generator import CallableUidGenerator
 from wsidicom.thread import ReadExecutor
 from wsidicom.web.wsidicom_web_client import WsiDicomWebClient
@@ -53,6 +56,10 @@ SLIDE_FOLDER = Path(os.environ.get("WSIDICOM_TESTDIR", "tests/testdata/slides"))
 REGION_DEFINITIONS_FILE = "tests/testdata/region_definitions.json"
 TEST_FRAME_FILE = Path("tests/testdata/test_frame.jpg")
 """An all black 1024x1024 RGB baseline JPEG, of odd length."""
+TILE_SIZE = 128
+"""Width and height of the tiles of `SyntheticImageData`."""
+BASE_PIXEL_SPACING = 0.0005
+"""Pixel spacing of `SyntheticImageData` of scale 1, in mm."""
 
 
 def create_layer_file(
@@ -76,6 +83,76 @@ def skip_if_hash_unstable(transfer_syntax: UID) -> None:
     """
     if transfer_syntax == JPEG2000 and platform.system() == "Darwin":
         pytest.skip("Lossy JPEG2000 does not produce identical output on macOS.")
+
+
+class SyntheticImageData(ImageData):
+    """Tiled image data of pixels held in memory, encoded with an encoder."""
+
+    def __init__(self, pixels: np.ndarray, encoder: Encoder, scale: int) -> None:
+        super().__init__(encoder)
+        self._pixels = pixels
+        self._scale = scale
+
+    @property
+    def transfer_syntax(self) -> UID:
+        return self.encoder.transfer_syntax
+
+    @property
+    def image_size(self) -> Size:
+        return Size(self._pixels.shape[1], self._pixels.shape[0])
+
+    @property
+    def tile_size(self) -> Size:
+        return Size(TILE_SIZE, TILE_SIZE)
+
+    @property
+    def pixel_spacing(self) -> SizeMm:
+        spacing = BASE_PIXEL_SPACING * self._scale
+        return SizeMm(spacing, spacing)
+
+    @property
+    def imaged_size(self) -> SizeMm | None:
+        return None
+
+    @property
+    def samples_per_pixel(self) -> int:
+        return 3
+
+    @property
+    def photometric_interpretation(self) -> str:
+        return self.encoder.photometric_interpretation
+
+    @property
+    def bits(self) -> int:
+        return self._pixels.dtype.itemsize * 8
+
+    @property
+    def image_coordinate_system(self) -> ImageCoordinateSystem | None:
+        return None
+
+    @property
+    def thread_safe(self) -> bool:
+        return True
+
+    @property
+    def lossy_compression(self) -> list[LossyCompression] | None:
+        if self.encoder.lossy_method is None:
+            return None
+        return [LossyCompression(self.encoder.lossy_method, 10.0)]
+
+    @property
+    def transcoder(self) -> Encoder | None:
+        return None
+
+    def get_decoded_tile(
+        self, tile_point: Point, z: float, path: str, cache: bool = True
+    ) -> np.ndarray:
+        y = tile_point.y * TILE_SIZE
+        x = tile_point.x * TILE_SIZE
+        return self._pixels[y : y + TILE_SIZE, x : x + TILE_SIZE]
+
+    def get_encoded_tile(self, tile: Point, z: float, path: str) -> bytes:
+        return self.encoder.encode(self.get_decoded_tile(tile, z, path))
 
 
 class SingleThreadDicomFileClient(DICOMfileClient):

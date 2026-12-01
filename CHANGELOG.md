@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pillow 10.2 or later is required, for the `keep_rgb` option that stores the samples of a JPEG as RGB.
 - Encoder settings are for color only with 8 or 16 bits. They raise `ValueError` for color channels given with other bits, and when settings with other bits are adapted to a color image. Without channels given, settings with other bits are grayscale.
 - Saving an image with other than 8 or 16 bits raises `ValueError`, as the bits stored of a whole slide image are 8 or 16. Such images are still opened and read.
+- `add_missing_levels` and `regenerate_pyramid` of `WsiDicom.save()` default to None, following the new `Source.prefer_regenerated_pyramid`, which is false for DICOM sources.
 
 ### Fixed
 

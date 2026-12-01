@@ -87,6 +87,14 @@ class Source(metaclass=ABCMeta):
         """Return all annotation instances from the source."""
         raise NotImplementedError()
 
+    @property
+    def prefer_regenerated_pyramid(self) -> bool:
+        """If saving by default derives the pyramid from the base level.
+
+        Gives the defaults of `add_missing_levels` and `regenerate_pyramid`.
+        """
+        return False
+
     @abstractmethod
     def close(self) -> None:
         """Close any opened resources (such as files)."""

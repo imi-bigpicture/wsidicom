@@ -261,8 +261,8 @@ class WsiDicom:
         include_labels: bool = True,
         include_overviews: bool = True,
         include_thumbnails: bool = True,
-        add_missing_levels: bool = False,
-        regenerate_pyramid: bool = False,
+        add_missing_levels: bool | None = None,
+        regenerate_pyramid: bool | None = None,
         label: Image | str | Path | UPath | None = None,
         transcoding: (
             EncoderSettings
@@ -316,9 +316,11 @@ class WsiDicom:
             If to include overview series.
         include_thumbnails: bool = True
             If to include thumbnail series.
-        add_missing_levels: bool = False
-            If to add missing dyadic levels up to the single tile level.
-        regenerate_pyramid: bool = False
+        add_missing_levels: bool | None = None
+            If to add missing dyadic levels up to the single tile level. If None,
+            follows the source's `prefer_regenerated_pyramid`.
+        regenerate_pyramid: bool | None = None
+            If None, follows the source's `prefer_regenerated_pyramid`.
             If True, only the base level is read from the source and every
             other written level is re-derived by downsampling from the base,
             instead of being read from the source's stored pyramid. Orthogonal
@@ -387,6 +389,10 @@ class WsiDicom:
             workers = 1 if cpus is None else cpus
         if isinstance(offset_table, str):
             offset_table = OffsetTableType.from_string(offset_table)
+        if add_missing_levels is None:
+            add_missing_levels = self._source.prefer_regenerated_pyramid
+        if regenerate_pyramid is None:
+            regenerate_pyramid = self._source.prefer_regenerated_pyramid
         if uid_generator is None:
             uid_generator = CallableUidGenerator()
         elif not isinstance(uid_generator, UidGenerator):
