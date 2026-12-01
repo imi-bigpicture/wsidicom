@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Saving a level without the level it is downsampled from, such as `include_levels=[3]` of a slide with only a base level, writes just that level, where it previously raised `ValueError`.
 - `bits` and `channels` of the encoder settings default to None, meaning not given. The properties still report 8 bits and the color channels of the format for them.
 - Settings given as `transcoding` when saving are adapted to the pixel format of each image, so that for instance `Jpeg2kSettings()` encodes a 16-bit grayscale image as such, where it previously raised `ValueError`. An `Encoder` is used as it is.
 - `JpegLosslessSettings` raises `ValueError` on creation for a predictor other than 1-7, including None, which previously gave JPEG Lossless SV1 (1.2.840.10008.1.2.4.70). Use 1 instead.

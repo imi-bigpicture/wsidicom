@@ -67,7 +67,7 @@ class PyramidTileAccumulator:
     kept small in practice by upstream invariants:
 
     - Tiles arrive in Z-order (recursive 2x2 sub-blocks) from
-      `SourcePyramidLevelWriter._iter_block_recursive`, so blocks complete
+      `SourceLevelReader._iter_block_recursive`, so blocks complete
       within a few tiles of being started.
     - The source iterates serially over `(optical_path, focal_plane)`
       pairs, so only one slice accumulates concurrently.

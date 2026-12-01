@@ -19,21 +19,18 @@ injected `TileWriter`.
 """
 
 import contextlib
-from collections.abc import Iterable, Sequence
-from concurrent.futures import Future
-from threading import Semaphore
+from collections.abc import Sequence
 
-from wsidicom.geometry import Point, Size
+from wsidicom.geometry import Size
 from wsidicom.group import Instances
-from wsidicom.instance import ImageData
 from wsidicom.instance.dataset import WsiDataset
 from wsidicom.thread import (
     CancellationToken,
     Cancelled,
     PriorityCancelableQueue,
-    ReadExecutor,
     ReadOnlyQueue,
     ShutdownSentinel,
+    WriteOnlyQueue,
 )
 from wsidicom.writing.group_tile_sources import GroupTileSource
 from wsidicom.writing.models import EncodingTaskResult
@@ -42,7 +39,6 @@ from wsidicom.writing.pyramid_tile_accumulator import (
     WritingPyramidTileAccumulator,
 )
 from wsidicom.writing.tile_cache import TileCache
-from wsidicom.writing.tile_readers import TileReader
 from wsidicom.writing.tile_sequencer import TileSequencer, TileWriter
 
 
@@ -183,7 +179,7 @@ class PyramidLevelWriter:
 
 
 class SourcePyramidLevelWriter(PyramidLevelWriter):
-    """Source level: reads tiles from source and dispatches them.
+    """Source level: writes the tiles read from the source.
 
     Owns the tile queue feeding the sequencer and emits its shutdown
     sentinel after source reading completes.
@@ -194,16 +190,22 @@ class SourcePyramidLevelWriter(PyramidLevelWriter):
         level_index: int,
         dataset: WsiDataset,
         tile_cache: TileCache,
-        source_group: Instances,
         tiled_size: Size,
-        tile_reader: TileReader,
         queue_maxsize: int = 100,
-        chunk_size: int | None = None,
         *,
         focal_planes: Sequence[float],
         optical_paths: Sequence[str],
         token: CancellationToken,
     ) -> None:
+        """Create a writer of a source level.
+
+        Parameters
+        ----------
+        queue_maxsize: int = 100
+            Maximum number of items on the tile queue.
+
+        See `PyramidLevelWriter` for the other parameters.
+        """
         self._owned_tile_queue: PriorityCancelableQueue[
             EncodingTaskResult | ShutdownSentinel
         ] = PriorityCancelableQueue(maxsize=queue_maxsize)
@@ -217,14 +219,11 @@ class SourcePyramidLevelWriter(PyramidLevelWriter):
             tile_queue=self._owned_tile_queue,
             token=token,
         )
-        self._source_group = source_group
-        self._tile_reader = tile_reader
-        self._chunk_size = chunk_size
 
     @property
-    def source_image_data(self) -> Iterable[ImageData]:
-        """The source ImageData objects this writer reads tiles from."""
-        return self._source_group.image_data_map.values()
+    def tile_queue(self) -> WriteOnlyQueue[EncodingTaskResult]:
+        """Queue the tiles to write are put on."""
+        return self._owned_tile_queue
 
     def finalize_writers(self) -> None:
         """Emit the shutdown sentinel, then finalize the sequencer.
@@ -235,141 +234,6 @@ class SourcePyramidLevelWriter(PyramidLevelWriter):
         with contextlib.suppress(Cancelled):
             self._owned_tile_queue.put(ShutdownSentinel(), self._token)
         super().finalize_writers()
-
-    def run(self, pool: ReadExecutor, max_inflight: int) -> None:
-        """Produce tiles by reading from source.
-
-        Stops early if the token is cancelled (another stage failed); a batch
-        that observes the cancelled token raises `Cancelled`, which unwinds the
-        per-batch future and ends the run.
-        """
-        inflight = Semaphore(max_inflight)
-
-        futures: list[Future[None]] = []
-        for path_index, path in enumerate(self._optical_paths):
-            for z_index, z in enumerate(self._focal_planes):
-                image_data = self._source_group.image_data_map[(path, z)]
-                for positions in self._iter_batches(
-                    image_data,
-                    self._tiled_size,
-                ):
-                    if self._token.is_cancelled():
-                        return
-                    inflight.acquire()
-                    futures.append(
-                        pool.submit(
-                            self._process_batch,
-                            image_data,
-                            positions,
-                            z,
-                            z_index,
-                            path,
-                            path_index,
-                            inflight,
-                        )
-                    )
-
-        for future in futures:
-            try:
-                future.result()
-            except Cancelled:
-                return
-
-    def _process_batch(
-        self,
-        image_data: ImageData,
-        positions: list[Point],
-        z: float,
-        z_index: int,
-        path: str,
-        path_index: int,
-        inflight: Semaphore,
-    ) -> None:
-        try:
-            self._tile_reader.read_and_submit(
-                image_data,
-                positions,
-                z,
-                path,
-                z_index,
-                path_index,
-                self._owned_tile_queue,
-            )
-        finally:
-            inflight.release()
-
-    def _iter_batches(
-        self,
-        image_data: ImageData,
-        tiled_size: Size,
-    ) -> Iterable[list[Point]]:
-        """Generate tile position batches in Z-order or raster order."""
-        height = tiled_size.height
-        width = tiled_size.width
-        chunk_width = max(
-            (
-                self._chunk_size
-                if self._chunk_size is not None
-                else image_data.suggested_minimum_chunk_size
-            ),
-            2,
-        )
-        if self._tile_reader.accumulator_chain_depth > 0:
-            yield from self._iter_block_recursive(
-                0,
-                0,
-                width,
-                height,
-                chunk_width,
-                self._tile_reader.accumulator_chain_depth,
-            )
-        else:
-            for y in range(height):
-                for x in range(0, width, chunk_width):
-                    end_x = min(x + chunk_width, width)
-                    yield [Point(xi, y) for xi in range(x, end_x)]
-
-    def _iter_block_recursive(
-        self,
-        start_x: int,
-        start_y: int,
-        end_x: int,
-        end_y: int,
-        chunk_width: int,
-        depth: int,
-    ) -> Iterable[list[Point]]:
-        """Recursively yield batches in Z-order."""
-        if start_x >= end_x or start_y >= end_y:
-            return
-
-        if depth <= 1:
-            for y in range(start_y, end_y, 2):
-                has_second_row = y + 1 < end_y
-                for x in range(start_x, end_x, chunk_width):
-                    batch_end_x = min(x + chunk_width, end_x)
-                    positions: list[Point] = []
-                    for xi in range(x, batch_end_x, 2):
-                        xi_end = min(xi + 2, batch_end_x)
-                        for yi in [y, y + 1] if has_second_row else [y]:
-                            for xj in range(xi, xi_end):
-                                positions.append(Point(xj, yi))
-                    yield positions
-        else:
-            half = 2 ** (depth - 1)
-            mid_x = min(start_x + half, end_x)
-            mid_y = min(start_y + half, end_y)
-            yield from self._iter_block_recursive(
-                start_x, start_y, mid_x, mid_y, chunk_width, depth - 1
-            )
-            yield from self._iter_block_recursive(
-                mid_x, start_y, end_x, mid_y, chunk_width, depth - 1
-            )
-            yield from self._iter_block_recursive(
-                start_x, mid_y, mid_x, end_y, chunk_width, depth - 1
-            )
-            yield from self._iter_block_recursive(
-                mid_x, mid_y, end_x, end_y, chunk_width, depth - 1
-            )
 
 
 class GeneratedPyramidLevelWriter(PyramidLevelWriter):
