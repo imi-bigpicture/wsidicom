@@ -13,7 +13,9 @@
 #    limitations under the License.
 
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from itertools import islice
+from typing import ClassVar
 
 import numpy as np
 from pydicom.uid import UID
@@ -33,6 +35,9 @@ class WsiDicomFileImageData(WsiDicomImageData):
 
     Image data can be sparsely or fully tiled and/or concatenated.
     """
+
+    _FRAME_BATCH_SIZE: ClassVar[int] = 32
+    """Most frames read together. Bounds the encoded frames held at once."""
 
     def __init__(
         self,
@@ -159,13 +164,47 @@ class WsiDicomFileImageData(WsiDicomImageData):
     def get_frame_readers(self) -> Sequence[FrameReader] | None:
         """Return the readers of the files.
 
-        Returns None if a file is not local, as reading one frame at a time from such a
-        file costs more.
+        Returns None if a file has no frame reader, as reading one frame at a time
+        through the stream costs more.
         """
         readers = [reader.frame_reader for reader in self._readers]
         if any(reader is None for reader in readers):
             return None
         return [reader for reader in readers if reader is not None]
+
+    def _get_tile_frames(self, frame_indices: Iterable[int]) -> Iterator[bytes]:
+        """Return tile frames for frame indices, reading a batch at a time.
+
+        Parameters
+        ----------
+        frame_indices: Iterable[int]
+            Frame indices to get.
+        """
+        iterator = iter(frame_indices)
+        while batch := list(islice(iterator, self._FRAME_BATCH_SIZE)):
+            yield from self._read_batch(batch)
+
+    def _read_batch(self, frame_indices: Sequence[int]) -> list[bytes]:
+        """Return frames in order, reading those in the same file together.
+
+        Parameters
+        ----------
+        frame_indices: Sequence[int]
+            Frame indices to get.
+        """
+        frames: list[bytes] = []
+        run_reader: WsiDicomReader | None = None
+        run: list[int] = []
+        for frame_index in frame_indices:
+            reader = self._get_reader(frame_index)
+            if run_reader is not None and reader is not run_reader:
+                frames.extend(run_reader.read_frames(run))
+                run = []
+            run_reader = reader
+            run.append(frame_index)
+        if run_reader is not None:
+            frames.extend(run_reader.read_frames(run))
+        return frames
 
     def _get_tile_frame(self, frame_index: int) -> bytes:
         """Return tile frame for frame index.

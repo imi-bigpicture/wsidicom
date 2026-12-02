@@ -17,6 +17,7 @@
 import os
 import queue
 import threading
+from collections.abc import Sequence
 from typing import BinaryIO, cast
 
 _READ_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0)
@@ -94,6 +95,16 @@ class FileHandlePool:
             return data
         finally:
             self._available.put(handle)
+
+    def read_multiple(self, ranges: Sequence[tuple[int, int]], /) -> list[bytes]:
+        """Return the bytes of each range, one read after the other.
+
+        Parameters
+        ----------
+        ranges: Sequence[tuple[int, int]]
+            Position and number of bytes to read.
+        """
+        return [self.read(position, length) for position, length in ranges]
 
     def close(self) -> None:
         """Close the handles of the pool."""

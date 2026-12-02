@@ -13,6 +13,7 @@
 #    limitations under the License.
 
 import threading
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 
 import numpy as np
@@ -46,6 +47,12 @@ class InMemoryFrameReader:
 
     def read(self, position: int, length: int, /) -> bytes:
         return self._data[position : position + length]
+
+    def read_multiple(self, ranges: Sequence[tuple[int, int]], /) -> list[bytes]:
+        return [self.read(position, length) for position, length in ranges]
+
+    def close(self) -> None:
+        pass
 
 
 class BlockingPlaneTileReaders(PlaneTileReaders):
