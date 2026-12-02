@@ -29,7 +29,6 @@ class CountingFileSystem(MemoryFileSystem):
     """Memory file system that records `cat_file` and `cat_ranges` calls."""
 
     protocol = "s3"
-    cachable = False
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -57,7 +56,7 @@ class CountingFileSystem(MemoryFileSystem):
 
 @pytest.fixture
 def filesystem() -> CountingFileSystem:
-    filesystem = CountingFileSystem()
+    filesystem = CountingFileSystem(skip_instance_cache=True)
     filesystem.pipe_file("/file.bin", CONTENT)
     return filesystem
 
@@ -166,7 +165,7 @@ class TestFsspecReader:
         self, protocol: str | tuple[str, ...], expected: bool
     ) -> None:
         # Arrange
-        filesystem = CountingFileSystem()
+        filesystem = CountingFileSystem(skip_instance_cache=True)
         filesystem.protocol = protocol
 
         # Act
@@ -194,7 +193,7 @@ class TestWsiDicomReadIOFrameReader:
 
     def test_create_frame_reader_for_unlisted_protocol_is_none(self) -> None:
         # Arrange
-        unlisted = CountingFileSystem()
+        unlisted = CountingFileSystem(skip_instance_cache=True)
         unlisted.protocol = "sftp"
         unlisted.pipe_file("/file.bin", CONTENT)
         filepath = UPath("memory:///file.bin")
