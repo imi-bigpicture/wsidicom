@@ -15,6 +15,7 @@
 """Module for reading DICOM WSI files."""
 
 import logging
+from collections.abc import Sequence
 from types import TracebackType
 from typing import ClassVar, Self
 
@@ -342,7 +343,7 @@ class WsiDicomReader:
         """Return a thread-safe reader of the frames in the frame index.
 
         The reader does not hold the stream, and serves a frame as it is stored. Returns
-        None if the file is not local.
+        None if the file is on a file system without one.
         """
         return self._stream.frame_reader
 
@@ -361,6 +362,32 @@ class WsiDicomReader:
         bytes
             The frame as bytes
         """
+        frame_position, frame_length = self._frame_range(frame_index)
+        return self._stream.read_at(frame_position, frame_length)
+
+    def read_frames(self, frame_indices: Sequence[int]) -> list[bytes]:
+        """Return the frames of the frame indices, in the order given.
+
+        Raises WsiDicomOutOfBoundsError if a frame is not in this file.
+
+        Parameters
+        ----------
+        frame_indices: Sequence[int]
+            Frames, including concatenation offset, to get.
+        """
+        ranges = [self._frame_range(frame_index) for frame_index in frame_indices]
+        return self._stream.read_multiple_at(ranges)
+
+    def _frame_range(self, frame_index: int) -> tuple[int, int]:
+        """Return position and length of a frame.
+
+        Raises WsiDicomOutOfBoundsError if the frame is not in this file.
+
+        Parameters
+        ----------
+        frame_index: int
+            Frame, including concatenation offset.
+        """
         index_in_file = frame_index - self.frame_offset
         if not 0 <= index_in_file < len(self.frame_index):
             raise WsiDicomOutOfBoundsError(
@@ -368,8 +395,7 @@ class WsiDicomReader:
                 f"frames {self.frame_offset} to "
                 f"{self.frame_offset + len(self.frame_index) - 1} in file",
             )
-        frame_position, frame_length = self.frame_index[index_in_file]
-        return self._stream.read_at(frame_position, frame_length)
+        return self.frame_index[index_in_file]
 
     def _get_frame_index_parser(self) -> FrameIndexParser:
         """Create frame index for stream."""

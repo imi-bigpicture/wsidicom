@@ -94,6 +94,16 @@ class TestFileHandlePool:
         assert data == [CONTENT[position : position + 100] for position in positions]
         assert 1 <= pool.handle_count <= MAX_HANDLES
 
+    def test_read_multiple_returns_bytes_in_order(self, pool: FileHandlePool) -> None:
+        # Arrange
+        ranges = [(1000, 50), (0, 10), (500, 100)]
+
+        # Act
+        data = pool.read_multiple(ranges)
+
+        # Assert
+        assert data == [CONTENT[start : start + length] for start, length in ranges]
+
     def test_reads_in_turn_open_one_handle(self, pool: FileHandlePool) -> None:
         # Arrange
 

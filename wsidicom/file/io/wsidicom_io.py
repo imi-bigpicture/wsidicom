@@ -16,7 +16,7 @@
 
 import struct
 import threading
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from struct import pack
@@ -53,7 +53,9 @@ from wsidicom.file.io.deferred_element import (
     RootDeferredElement,
 )
 from wsidicom.file.io.file_handle_pool import FileHandlePool
+from wsidicom.file.io.fsspec_reader import FsspecReader
 from wsidicom.file.io.sequence_walker import SequenceWalker
+from wsidicom.instance.tile_byte_ranges import FrameReader
 from wsidicom.tags import (
     InstanceCreationDateTag,
     InstanceCreationTimeTag,
@@ -278,32 +280,40 @@ class WsiDicomReadIO(WsiDicomIO):
             filepath,
             UID(file_meta_info.TransferSyntaxUID),
         )
-        self._handle_pool = self._create_handle_pool(filepath)
+        self._frame_reader = self._create_frame_reader(filepath)
 
     @staticmethod
-    def _create_handle_pool(filepath: UPath) -> FileHandlePool | None:
-        """Return a pool for reading the file, or None if it is not a local file.
+    def _create_frame_reader(filepath: UPath) -> FrameReader | None:
+        """Return a reader of frames that does not hold the stream, or None.
 
-        A file that is not local is read through the stream that this instance holds.
+        A local file gets a pool of file handles, and a file on a file system in
+        `FsspecReader.PROTOCOLS` ranged requests. Other files are read through the
+        stream.
         """
-        if not isinstance(filepath.fs, LocalFileSystem) or not filepath.is_file():
-            return None
-        return FileHandlePool(str(filepath), get_settings().max_file_handles_per_file)
+        filesystem = filepath.fs
+        if isinstance(filesystem, LocalFileSystem):
+            if not filepath.is_file():
+                return None
+            return FileHandlePool(
+                str(filepath), get_settings().max_file_handles_per_file
+            )
+        if FsspecReader.supports(filesystem) and filepath.is_file():
+            return FsspecReader(filesystem, filepath.path)
+        return None
 
     @property
-    def frame_reader(self) -> FileHandlePool | None:
+    def frame_reader(self) -> FrameReader | None:
         """Return a thread-safe reader of frames that does not hold the stream.
 
-        Returns None if the file is not local.
+        Returns None if the file has none, and frames are then read through the stream.
         """
-        return self._handle_pool
+        return self._frame_reader
 
     def read_at(self, position: int, length: int) -> bytes:
         """Return `length` bytes from `position`, or fewer if the stream ends first.
 
-        Unlike seeking and reading, this does not move the position of the stream. For a
-        local file it does not hold the stream either, so reads from other threads do
-        not wait.
+        Unlike seeking and reading, this does not move the position of the stream. With
+        a frame reader, reads from other threads do not wait either.
 
         Parameters
         ----------
@@ -317,16 +327,33 @@ class WsiDicomReadIO(WsiDicomIO):
         bytes
             The bytes read.
         """
-        if self._handle_pool is not None:
-            return self._handle_pool.read(position, length)
+        if self._frame_reader is not None:
+            return self._frame_reader.read(position, length)
         with self.exclusive():
             self._stream.seek(position, 0)
             return self._stream.read(length)
 
+    def read_multiple_at(self, ranges: Sequence[tuple[int, int]]) -> list[bytes]:
+        """Return the bytes of each range, in the order given.
+
+        Parameters
+        ----------
+        ranges: Sequence[tuple[int, int]]
+            Position and number of bytes to read.
+        """
+        if self._frame_reader is not None:
+            return self._frame_reader.read_multiple(ranges)
+        with self.exclusive():
+            data = []
+            for position, length in ranges:
+                self._stream.seek(position, 0)
+                data.append(self._stream.read(length))
+            return data
+
     def close(self) -> None:
-        """Close the stream and the pool of file handles."""
-        if self._handle_pool is not None:
-            self._handle_pool.close()
+        """Close the stream and the frame reader."""
+        if self._frame_reader is not None:
+            self._frame_reader.close()
         super().close()
 
     def _read_stream_start(

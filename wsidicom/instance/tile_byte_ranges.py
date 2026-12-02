@@ -14,6 +14,7 @@
 
 """Where the encoded tiles of an image are stored."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar, Protocol
 
@@ -45,6 +46,25 @@ class FrameReader(Protocol):
         bytes
             The frame, ready to serve.
         """
+        ...
+
+    def read_multiple(self, ranges: Sequence[tuple[int, int]], /) -> list[bytes]:
+        """Return the frame for each position and length, in the order given.
+
+        Parameters
+        ----------
+        ranges: Sequence[tuple[int, int]]
+            Position and number of bytes of each frame.
+
+        Returns
+        -------
+        list[bytes]
+            The frames, ready to serve.
+        """
+        ...
+
+    def close(self) -> None:
+        """Release what the reader holds. Called by its owner."""
         ...
 
 
