@@ -83,7 +83,7 @@ jobs:
           enableCrossOsArchive: true
           fail-on-cache-miss: true
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           # Pull requests restore main's cache; saving their own only crowds it out.
           save-cache: ${{ github.ref == 'refs/heads/main' }}
@@ -110,7 +110,7 @@ jobs:
           # wsidicom's lowest supported version: uv syncs the whole workspace.
           python-version: "3.12"
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
       # --all-packages for the kernels dev group (Hypothesis).
       - name: Install Application
         run: uv sync --all-extras --all-packages
