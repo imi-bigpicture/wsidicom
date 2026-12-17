@@ -613,6 +613,37 @@ class TestDicomSchema:
         assert isinstance(serialized, Dataset)
         assert_dicom_optical_path_equals_optical_path(serialized, optical_path)
 
+    @pytest.mark.parametrize(
+        ["description", "expected"],
+        [
+            ("ScanScope v1\n", "SCANSCOPE V1"),
+            ("0123456789abcdef", "0123456789ABCDEF"),
+            ("sRGB IEC61966-2.1", None),
+            ("sRGB_ICC_v4_appearance_beta.icc\n", None),
+            ("0123456789abcdeß", None),  # Uppercasing expands ß to SS.
+        ],
+    )
+    def test_serialize_color_space_from_icc(
+        self, description: str, expected: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Arrange
+        profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        monkeypatch.setattr(ImageCms, "getProfileDescription", lambda _: description)
+        optical_path = OpticalPath(icc_profile=profile)
+
+        # Act
+        serialized = OpticalPathDicomSchema().dump(
+            optical_path.add_color_space_from_icc()
+        )
+
+        # Assert
+        assert isinstance(serialized, Dataset)
+        assert serialized.ICCProfile == profile
+        if expected is None:
+            assert "ColorSpace" not in serialized
+        else:
+            assert serialized.ColorSpace == expected
+
     # Device-class values seen violating C.11.15.1.1 in real WSI files: mntr
     # (Display) and spac (ColorSpace); the required class is scnr (Input).
     @pytest.mark.parametrize("device_class", [b"mntr", b"spac"])
