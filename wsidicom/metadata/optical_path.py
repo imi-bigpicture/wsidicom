@@ -22,6 +22,7 @@ from typing import Generic, TypeVar
 
 import numpy as np
 from PIL import ImageCms
+from pydicom.valuerep import MAX_VALUE_LEN, VR
 
 from wsidicom.conceptcode import (
     IlluminationCode,
@@ -343,15 +344,15 @@ class OpticalPath:
 
         The name is read from `icc_profile`'s profile description; coercion into
         the DICOM CS repertoire happens on serialization. The optical path is
-        returned unchanged if `icc_profile` is missing or its description cannot
-        be read, so an existing `color_space` is never cleared.
+        returned unchanged if the profile is missing, its description cannot
+        be read, or the uppercased description exceeds the DICOM CS length limit.
 
         Parameters
         ----------
         force : bool = False
             If False, an existing `color_space` is kept and only a missing one is
             filled. If True, an existing `color_space` is overwritten with the
-            profile description when one can be read.
+            profile description when it can be read and fits in a CS value.
 
         Returns
         -------
@@ -368,7 +369,8 @@ class OpticalPath:
             color_space = ImageCms.getProfileDescription(profile).strip() or None
         except Exception:
             color_space = None
-        if color_space is None:
+        # CS serialization uppercases the description, which can expand it.
+        if color_space is None or len(color_space.upper()) > MAX_VALUE_LEN[VR.CS]:
             return self
         return replace(self, color_space=color_space)
 
