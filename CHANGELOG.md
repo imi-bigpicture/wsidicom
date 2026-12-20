@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `OpticalPath.add_color_space_from_icc()` now skips ICC profile descriptions that exceed the 16-character limit for `ColorSpace` after uppercasing, preventing a `ValueError` when saving the slide.
+
 ## [0.38.0] - 2026-12-02
 
 ### Added
