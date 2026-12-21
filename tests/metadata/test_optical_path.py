@@ -80,6 +80,22 @@ class TestAddColorSpaceFromIcc:
         assert updated is optical_path
         assert updated.color_space == "EXISTING"
 
+    def test_force_keeps_existing_color_space_when_description_too_long(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Arrange
+        profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
+        monkeypatch.setattr(
+            ImageCms, "getProfileDescription", lambda _: "sRGB IEC61966-2.1"
+        )
+        optical_path = OpticalPath(icc_profile=profile.tobytes(), color_space="SRGB")
+
+        # Act
+        updated = optical_path.add_color_space_from_icc(force=True)
+
+        # Assert
+        assert updated is optical_path
+
     @pytest.mark.parametrize("icc_profile", [None, b"", b"not an icc profile"])
     def test_returns_unchanged_for_missing_or_invalid_profile(
         self, icc_profile: bytes | None
