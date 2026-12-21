@@ -12,16 +12,12 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Shared data models for the write pipeline."""
+"""Data models of the write pipeline."""
 
 from dataclasses import dataclass, field
 from functools import total_ordering
 
 import numpy as np
-
-from wsidicom.codec import Encoder, Recoder
-from wsidicom.thread import CompletionTracker, WriteOnlyQueue
-from wsidicom.writing.block_downsampler import BlockDownsampler
 
 
 @dataclass(frozen=True)
@@ -113,98 +109,3 @@ class EncodingTaskResult:
 
     coordinates: PyramidTilePosition = field(compare=True)
     tiles: list[bytes] = field(compare=False, default_factory=list)
-
-
-@total_ordering
-@dataclass(frozen=True)
-class CoordinatePriority:
-    """Base for priority-queue items ordered by their `coordinates`.
-
-    Comparison succeeds across any subclass; returns `NotImplemented`
-    for unrelated types so Python's reflection falls through to the
-    other side's `__gt__`.
-
-    Parameters
-    ----------
-    coordinates: PyramidTilePosition
-        Position used as the priority key.
-    """
-
-    coordinates: PyramidTilePosition
-
-    def __lt__(self, other: object) -> bool:
-        if not isinstance(other, CoordinatePriority):
-            return NotImplemented
-        return self.coordinates < other.coordinates
-
-
-@dataclass(frozen=True)
-class EncodeTask(CoordinatePriority):
-    """Encode decoded tiles and submit the result to an output queue.
-
-    Parameters
-    ----------
-    tiles: List[np.ndarray]
-        Decoded tiles to encode.
-    encoder: Encoder
-        Encoder to encode the tiles with.
-    output_queue: WriteOnlyQueue[EncodingTaskResult]
-        Queue to put the encoded result on.
-    """
-
-    tiles: list[np.ndarray] = field(compare=False)
-    encoder: Encoder = field(compare=False)
-    output_queue: WriteOnlyQueue[EncodingTaskResult] = field(compare=False)
-
-
-@dataclass(frozen=True)
-class RecodeTask(CoordinatePriority):
-    """Recode encoded tiles into other encoded tiles and submit the result.
-
-    Parameters
-    ----------
-    tiles: List[bytes]
-        Encoded tiles to recode.
-    recoder: Recoder
-        Recoder to recode the tiles with.
-    output_queue: WriteOnlyQueue[EncodingTaskResult]
-        Queue to put the recoded tiles on.
-    """
-
-    tiles: list[bytes] = field(compare=False)
-    recoder: Recoder = field(compare=False)
-    output_queue: WriteOnlyQueue[EncodingTaskResult] = field(compare=False)
-
-
-@dataclass(frozen=True)
-class DownsampleEncodeTask(CoordinatePriority):
-    """Stitch, downsample, and encode a row-major 2D block of tiles.
-
-    At pyramid edges the block can be smaller than 2x2.
-
-    Parameters
-    ----------
-    tiles: List[List[np.ndarray]]
-        Decoded tiles forming the input block, as a row-major 2D matrix.
-    block_downsampler: BlockDownsampler
-        Downsampler to downsample the block into one tile with.
-    encoder: Encoder
-        Encoder to encode the downsampled tile with.
-    output_queue: Optional[WriteOnlyQueue[EncodingTaskResult]]
-        Queue to put the encoded result on. None if this level produces no
-        output: it is downsampled only to feed the cascade, and is not written.
-    cascade_tracker: CompletionTracker
-        Tracker to decrement when the task completes.
-    cascade_queue: Optional[WriteOnlyQueue[CascadedTile]]
-        Queue to forward the decoded downsampled tile to the next level's
-        accumulator, or None if this is the top of the cascade.
-    """
-
-    tiles: list[list[np.ndarray]] = field(compare=False)
-    block_downsampler: BlockDownsampler = field(compare=False)
-    encoder: Encoder = field(compare=False)
-    output_queue: WriteOnlyQueue[EncodingTaskResult] | None = field(compare=False)
-    cascade_tracker: CompletionTracker = field(compare=False)
-    cascade_queue: WriteOnlyQueue[CascadedTile] | None = field(
-        default=None, compare=False
-    )

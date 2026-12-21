@@ -27,7 +27,7 @@ accumulator if it has one:
 
 from abc import ABCMeta, abstractmethod
 from collections.abc import Iterable, Iterator, Sequence
-from typing import Protocol, TypeVar
+from typing import TypeVar
 
 import numpy as np
 
@@ -35,27 +35,25 @@ from wsidicom.codec import Encoder, Recoder
 from wsidicom.geometry import Point
 from wsidicom.instance import ImageData
 from wsidicom.thread import CancellationToken, WriteOnlyQueue
-from wsidicom.writing.models import (
-    EncodeTask,
-    EncodingTaskResult,
-    PyramidTilePosition,
-    RecodeTask,
-)
+from wsidicom.writing.models import EncodingTaskResult, PyramidTilePosition
+from wsidicom.writing.tasks import EncodeTask, RecodeTask
 
 TileType = TypeVar("TileType")
 
 
-class TileAccumulator(Protocol):
+class TileAccumulator(metaclass=ABCMeta):
     """Sink that receives decoded tiles for cascaded downsampling."""
 
     @property
+    @abstractmethod
     def chain_depth(self) -> int:
         """Number of generated levels in the cascade starting from this one."""
-        ...
+        raise NotImplementedError()
 
+    @abstractmethod
     def add_tile(self, x: int, y: int, z: int, path: int, tile: np.ndarray) -> None:
         """Submit a decoded tile for accumulation."""
-        ...
+        raise NotImplementedError()
 
 
 class EncodedTileSubmitter(metaclass=ABCMeta):

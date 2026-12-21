@@ -26,29 +26,11 @@ from decoy import Decoy, matchers
 from wsidicom.thread import (
     CancellationToken,
     Cancelled,
-    CompletionTracker,
     FifoCancelableQueue,
     PriorityCancelableQueue,
     ReadExecutor,
     ShutdownSentinel,
 )
-
-
-@pytest.mark.unittest
-class TestCompletionTracker:
-    def test_increment_and_decrement(self) -> None:
-        """Test basic increment/decrement cycle."""
-        tracker = CompletionTracker()
-        tracker.increment()
-        tracker.increment()
-        tracker.decrement()
-        tracker.decrement()
-        tracker.wait_for_zero()  # Should not block
-
-    def test_wait_for_zero_when_already_zero(self) -> None:
-        """Test that wait_for_zero returns immediately when count is zero."""
-        tracker = CompletionTracker()
-        tracker.wait_for_zero()  # Should not block
 
 
 @pytest.mark.unittest
