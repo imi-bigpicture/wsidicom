@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- When saving a pyramid, encoded tiles waiting to be written are kept in temporary files when they take more than 256 MiB of memory.
+
 ### Fixed
 
 - Saving levels split into several instances, e.g. by focal plane or optical path, no longer mixes up tiles between the instances, which mostly failed with "Expected N tiles, but only wrote M".

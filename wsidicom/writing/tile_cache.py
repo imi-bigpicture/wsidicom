@@ -14,9 +14,11 @@
 
 """Two-tier cache for out-of-order tiles during sequential writing."""
 
+import os
 import threading
 from abc import ABCMeta, abstractmethod
 from collections.abc import Iterable
+from itertools import count
 
 from upath import UPath
 
@@ -76,10 +78,67 @@ class TileCache(metaclass=ABCMeta):
         raise NotImplementedError()
 
 
-class FileTileStore:
-    """Disk-based cache for tiles."""
+class TileSegment:
+    """A file with tiles of one key, and where each tile is in it."""
 
-    def __init__(self, cache_dir: UPath) -> None:
+    def __init__(self, path: UPath) -> None:
+        """Create the file of a segment.
+
+        Parameters
+        ----------
+        path: UPath
+            Path of the file to create.
+        """
+        self._path = path
+        self._file = path.open("w+b")
+        # Maps the index of a tile to its offset and length in the file.
+        self._locations: dict[int, tuple[int, int]] = {}
+
+    @property
+    def size(self) -> int:
+        """Size of the file in bytes."""
+        return self._file.seek(0, os.SEEK_END)
+
+    @property
+    def pending(self) -> int:
+        """Number of tiles saved and not yet loaded."""
+        return len(self._locations)
+
+    def save(self, index: int, tile: bytes) -> None:
+        """Append a tile to the file."""
+        offset = self._file.seek(0, os.SEEK_END)
+        self._file.write(tile)
+        self._locations[index] = (offset, len(tile))
+
+    def load(self, index: int) -> bytes:
+        """Read a tile, and forget it."""
+        offset, length = self._locations.pop(index)
+        self._file.seek(offset)
+        return self._file.read(length)
+
+    def reset(self) -> None:
+        """Empty the file, so that it is appended to from the start."""
+        self._locations.clear()
+        self._file.seek(0)
+        self._file.truncate()
+
+    def remove(self) -> None:
+        """Close and delete the file."""
+        self._file.close()
+        self._path.unlink(missing_ok=True)
+
+
+class FileTileStore:
+    """Disk-based cache for tiles.
+
+    The tiles of a key are appended to a segment file until it reaches the segment
+    size, and then to a new one. A segment is removed when all its tiles are
+    loaded, so the disk use follows the tiles that are waiting.
+
+    Thread-safe.
+    """
+
+    def __init__(self, cache_dir: UPath, segment_size: int = 64 * 1024 * 1024) -> None:
         """Create a file cache for tiles.
 
         The cache directory is created lazily on first save.
@@ -88,54 +147,69 @@ class FileTileStore:
         ----------
         cache_dir: UPath
             Directory to store cached tiles.
+        segment_size: int = 64 * 1024 * 1024
+            Size in bytes after which tiles are appended to a new file.
         """
         self._cache_dir = cache_dir
-        self._dir_created = False
-
-        # Maps (key, index) to the file path of the cached tile.
-        self._paths: dict[tuple[int, int], UPath] = {}
-
-    def _ensure_dir(self) -> None:
-        """Create the cache directory if it doesn't exist yet."""
-        if self._dir_created:
-            return
-        self._cache_dir.mkdir(parents=True, exist_ok=True)
-        self._dir_created = True
+        self._segment_size = segment_size
+        self._lock = threading.Lock()
+        self._file_numbers = count()
+        # The segments of each key, oldest first. Tiles are appended to the last.
+        self._segments: dict[int, list[TileSegment]] = {}
+        # Maps (key, index) to the segment holding the tile.
+        self._segment_map: dict[tuple[int, int], TileSegment] = {}
 
     def save(self, key: int, index: int, tile: bytes) -> None:
         """Save tile to disk cache as raw bytes."""
-        self._ensure_dir()
-        key_dir = self._cache_dir / str(key)
-        key_dir.mkdir(exist_ok=True)
-        filepath = key_dir / f"{index}.bin"
-        filepath.write_bytes(tile)
-        self._paths[(key, index)] = filepath
+        with self._lock:
+            segments = self._segments.setdefault(key, [])
+            if not segments or segments[-1].size >= self._segment_size:
+                self._cache_dir.mkdir(parents=True, exist_ok=True)
+                path = self._cache_dir / f"{key}-{next(self._file_numbers)}.bin"
+                segments.append(TileSegment(path))
+            segment = segments[-1]
+            segment.save(index, tile)
+            self._segment_map[(key, index)] = segment
 
     def load(self, key: int, index: int) -> bytes | None:
-        """Load and delete tile from disk cache."""
-        filepath = self._paths.pop((key, index), None)
-        if filepath is None:
-            return None
-        tile = filepath.read_bytes()
-        filepath.unlink()
-        return tile
+        """Load and remove tile from disk cache."""
+        with self._lock:
+            segment = self._segment_map.pop((key, index), None)
+            if segment is None:
+                return None
+            tile = segment.load(index)
+            if segment.pending == 0:
+                if segment is self._segments[key][-1]:
+                    # Reused rather than removed, as it is appended to again.
+                    segment.reset()
+                else:
+                    self._segments[key].remove(segment)
+                    segment.remove()
+            return tile
 
     def has(self, key: int, index: int) -> bool:
         """Check if tile exists in disk cache."""
-        return (key, index) in self._paths
+        with self._lock:
+            return (key, index) in self._segment_map
 
     def clear_key(self, key: int) -> None:
-        """Delete all cached tile files of a key."""
-        positions = [position for position in self._paths if position[0] == key]
-        for position in positions:
-            filepath = self._paths.pop(position)
-            filepath.unlink(missing_ok=True)
+        """Remove all cached tiles of a key, and their files."""
+        with self._lock:
+            self._clear_key(key)
 
     def clear(self) -> None:
-        """Delete all cached tile files."""
-        for filepath in list(self._paths.values()):
-            filepath.unlink(missing_ok=True)
-        self._paths.clear()
+        """Remove all cached tiles and files."""
+        with self._lock:
+            for key in list(self._segments):
+                self._clear_key(key)
+
+    def _clear_key(self, key: int) -> None:
+        for position in [
+            position for position in self._segment_map if position[0] == key
+        ]:
+            del self._segment_map[position]
+        for segment in self._segments.pop(key, []):
+            segment.remove()
 
 
 class ByteBudgetMemoryTileStore:

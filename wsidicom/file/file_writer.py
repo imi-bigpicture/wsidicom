@@ -917,7 +917,7 @@ class PyramidFileWriter(BaseFileWriter):
         regenerate_pyramid: bool = False,
         instance_number_start: int = 1,
         queue_maxsize: int = 100,
-        memory_budget_bytes: int | None = None,
+        memory_budget_bytes: int | None = 256 * 1024 * 1024,
         source_workers: int | None = None,
         chunk_size: int | None = None,
         metadata: WsiMetadata | None = None,
@@ -960,8 +960,8 @@ class PyramidFileWriter(BaseFileWriter):
         queue_maxsize: int
             Maximum size of the TileSequencer priority queue per level.
         memory_budget_bytes: Optional[int]
-            Byte budget for the memory tier of the tile cache. When set,
-            uses ByteBudgetTileCache instead of DictTileCache.
+            Byte budget for the encoded tiles waiting to be written in memory.
+            Tiles over the budget are kept on disk. None for no limit.
         source_workers: Optional[int]
             Number of worker threads for source tile reading. Defaults to
             None (= use max_threads). Set to 1 for thread-unsafe sources

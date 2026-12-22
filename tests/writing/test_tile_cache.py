@@ -41,7 +41,7 @@ def test_tile() -> bytes:
     return b"test_tile_data"
 
 
-LEVEL = 0
+KEY = 0
 
 
 @pytest.mark.unittest
@@ -53,10 +53,10 @@ class TestFileTileStore:
         index = 0
 
         # Act
-        cache.save(LEVEL, index, test_tile)
-        has_before_load = cache.has(LEVEL, index)
-        loaded_tile = cache.load(LEVEL, index)
-        has_after_load = cache.has(LEVEL, index)
+        cache.save(KEY, index, test_tile)
+        has_before_load = cache.has(KEY, index)
+        loaded_tile = cache.load(KEY, index)
+        has_after_load = cache.has(KEY, index)
 
         # Assert
         assert has_before_load
@@ -70,14 +70,14 @@ class TestFileTileStore:
         cache = FileTileStore(temp_cache_dir)
 
         # Act
-        cache.save(LEVEL, 0, test_tile)
-        cache.save(LEVEL, 100, test_tile)
-        cache.save(LEVEL, 200, test_tile)
+        cache.save(KEY, 0, test_tile)
+        cache.save(KEY, 100, test_tile)
+        cache.save(KEY, 200, test_tile)
 
         # Assert
-        assert cache.has(LEVEL, 0)
-        assert cache.has(LEVEL, 100)
-        assert cache.has(LEVEL, 200)
+        assert cache.has(KEY, 0)
+        assert cache.has(KEY, 100)
+        assert cache.has(KEY, 200)
 
     def test_load_nonexistent(self, temp_cache_dir: UPath) -> None:
         """Test loading a tile that doesn't exist."""
@@ -85,7 +85,7 @@ class TestFileTileStore:
         cache = FileTileStore(temp_cache_dir)
 
         # Act
-        tile = cache.load(LEVEL, 99)
+        tile = cache.load(KEY, 99)
 
         # Assert
         assert tile is None
@@ -94,15 +94,15 @@ class TestFileTileStore:
         """Test clearing all cached files."""
         # Arrange
         cache = FileTileStore(temp_cache_dir)
-        cache.save(LEVEL, 0, test_tile)
-        cache.save(LEVEL, 100, test_tile)
+        cache.save(KEY, 0, test_tile)
+        cache.save(KEY, 100, test_tile)
 
         # Act
         cache.clear()
 
         # Assert
-        assert not cache.has(LEVEL, 0)
-        assert not cache.has(LEVEL, 100)
+        assert not cache.has(KEY, 0)
+        assert not cache.has(KEY, 100)
 
 
 @pytest.mark.unittest
@@ -114,8 +114,8 @@ class TestDictTileCache:
         tiles = [b"tile_0", b"tile_1", b"tile_2"]
 
         # Act
-        cache.save_sequential(LEVEL, 0, tiles)
-        loaded = list(cache.load_sequential(LEVEL, 0))
+        cache.save_sequential(KEY, 0, tiles)
+        loaded = list(cache.load_sequential(KEY, 0))
 
         # Assert
         assert loaded == tiles
@@ -126,10 +126,10 @@ class TestDictTileCache:
         cache = DictTileCache()
 
         # Act - save tiles 2, 0, 1
-        cache.save_sequential(LEVEL, 2, [b"tile_2"])
-        cache.save_sequential(LEVEL, 0, [b"tile_0"])
-        cache.save_sequential(LEVEL, 1, [b"tile_1"])
-        loaded = list(cache.load_sequential(LEVEL, 0))
+        cache.save_sequential(KEY, 2, [b"tile_2"])
+        cache.save_sequential(KEY, 0, [b"tile_0"])
+        cache.save_sequential(KEY, 1, [b"tile_1"])
+        loaded = list(cache.load_sequential(KEY, 0))
 
         # Assert - should get 0, 1, 2 consecutively
         assert loaded == [b"tile_0", b"tile_1", b"tile_2"]
@@ -138,31 +138,31 @@ class TestDictTileCache:
         """Test that load_sequential stops when next index is missing."""
         # Arrange
         cache = DictTileCache()
-        cache.save_sequential(LEVEL, 0, [b"tile_0", b"tile_1"])
-        cache.save_sequential(LEVEL, 3, [b"tile_3"])  # Gap at index 2
+        cache.save_sequential(KEY, 0, [b"tile_0", b"tile_1"])
+        cache.save_sequential(KEY, 3, [b"tile_3"])  # Gap at index 2
 
         # Act
-        loaded = list(cache.load_sequential(LEVEL, 0))
+        loaded = list(cache.load_sequential(KEY, 0))
 
         # Assert
         assert len(loaded) == 2
         assert loaded == [b"tile_0", b"tile_1"]
 
     def test_clear(self, test_tile: bytes) -> None:
-        """Test that clear removes all tiles for a level."""
+        """Test that clear removes all tiles for a key."""
         # Arrange
         cache = DictTileCache()
-        cache.save_sequential(LEVEL, 0, [test_tile, test_tile])
-        assert (LEVEL, 0) in cache._cache  # positive control: the tiles are present
+        cache.save_sequential(KEY, 0, [test_tile, test_tile])
+        assert (KEY, 0) in cache._cache  # positive control: the tiles are present
 
         # Act
-        cache.clear(LEVEL)
+        cache.clear(KEY)
 
         # Assert
-        assert list(cache.load_sequential(LEVEL, 0)) == []
+        assert list(cache.load_sequential(KEY, 0)) == []
 
-    def test_levels_isolated(self, test_tile: bytes) -> None:
-        """Test that different levels don't interfere."""
+    def test_keys_isolated(self, test_tile: bytes) -> None:
+        """Test that different keys don't interfere."""
         # Arrange
         cache = DictTileCache()
         cache.save_sequential(0, 0, [b"level0_tile0"])
@@ -176,8 +176,8 @@ class TestDictTileCache:
         assert loaded_0 == [b"level0_tile0"]
         assert loaded_1 == [b"level1_tile0"]
 
-    def test_clear_one_level(self, test_tile: bytes) -> None:
-        """Test that clearing one level doesn't affect another."""
+    def test_clear_one_key(self, test_tile: bytes) -> None:
+        """Test that clearing one key doesn't affect another."""
         # Arrange
         cache = DictTileCache()
         cache.save_sequential(0, 0, [b"level0"])
@@ -199,10 +199,10 @@ class TestByteBudgetMemoryTileStore:
         cache = ByteBudgetMemoryTileStore(budget_bytes=1024)
 
         # Act
-        saved = cache.try_save(LEVEL, 0, test_tile)
-        has_before = cache.has(LEVEL, 0)
-        loaded = cache.load(LEVEL, 0)
-        has_after = cache.has(LEVEL, 0)
+        saved = cache.try_save(KEY, 0, test_tile)
+        has_before = cache.has(KEY, 0)
+        loaded = cache.load(KEY, 0)
+        has_after = cache.has(KEY, 0)
 
         # Assert
         assert saved
@@ -216,42 +216,42 @@ class TestByteBudgetMemoryTileStore:
         cache = ByteBudgetMemoryTileStore(budget_bytes=len(test_tile))
 
         # Act
-        first_saved = cache.try_save(LEVEL, 0, test_tile)
-        second_saved = cache.try_save(LEVEL, 1, test_tile)
+        first_saved = cache.try_save(KEY, 0, test_tile)
+        second_saved = cache.try_save(KEY, 1, test_tile)
 
         # Assert
         assert first_saved
         assert not second_saved
-        assert cache.has(LEVEL, 0)
-        assert not cache.has(LEVEL, 1)
+        assert cache.has(KEY, 0)
+        assert not cache.has(KEY, 1)
 
     def test_budget_after_load_frees_space(self, test_tile: bytes) -> None:
         """Test that loading a tile frees budget for new tiles."""
         # Arrange - budget for exactly one tile
         cache = ByteBudgetMemoryTileStore(budget_bytes=len(test_tile))
-        cache.try_save(LEVEL, 0, test_tile)
+        cache.try_save(KEY, 0, test_tile)
 
         # Act - load tile 0 (frees space), then save tile 1
-        cache.load(LEVEL, 0)
-        saved = cache.try_save(LEVEL, 1, test_tile)
+        cache.load(KEY, 0)
+        saved = cache.try_save(KEY, 1, test_tile)
 
         # Assert
         assert saved
-        assert cache.has(LEVEL, 1)
+        assert cache.has(KEY, 1)
 
     def test_clear(self, test_tile: bytes) -> None:
         """Test clearing the cache."""
         # Arrange
         cache = ByteBudgetMemoryTileStore(budget_bytes=1024)
-        cache.try_save(LEVEL, 0, test_tile)
-        cache.try_save(LEVEL, 1, test_tile)
+        cache.try_save(KEY, 0, test_tile)
+        cache.try_save(KEY, 1, test_tile)
 
         # Act
         cache.clear()
 
         # Assert
-        assert not cache.has(LEVEL, 0)
-        assert not cache.has(LEVEL, 1)
+        assert not cache.has(KEY, 0)
+        assert not cache.has(KEY, 1)
         assert not cache.has_tiles
 
     def test_empty_budget_rejects_all(self, test_tile: bytes) -> None:
@@ -260,7 +260,7 @@ class TestByteBudgetMemoryTileStore:
         cache = ByteBudgetMemoryTileStore(budget_bytes=0)
 
         # Act
-        saved = cache.try_save(LEVEL, 0, test_tile)
+        saved = cache.try_save(KEY, 0, test_tile)
 
         # Assert
         assert not saved
@@ -274,12 +274,12 @@ class TestByteBudgetMemoryTileStore:
         assert not cache.has_tiles
 
         # Act
-        cache.try_save(LEVEL, 0, test_tile)
+        cache.try_save(KEY, 0, test_tile)
 
         # Assert - has tile
         assert cache.has_tiles
 
-    def test_shared_budget_across_levels(self, test_tile: bytes) -> None:
+    def test_shared_budget_across_keys(self, test_tile: bytes) -> None:
         """Test that budget is shared across levels."""
         # Arrange - budget for exactly one tile
         cache = ByteBudgetMemoryTileStore(budget_bytes=len(test_tile))
@@ -305,11 +305,11 @@ class TestByteBudgetTileCache:
         )
 
         # Act
-        cache.save_sequential(LEVEL, 0, [test_tile])
+        cache.save_sequential(KEY, 0, [test_tile])
 
         # Assert
-        assert cache._memory_store.has(LEVEL, 0)
-        assert not cache._file_store.has(LEVEL, 0)
+        assert cache._memory_store.has(KEY, 0)
+        assert not cache._file_store.has(KEY, 0)
 
     def test_overflow_to_disk(self, temp_cache_dir: UPath, test_tile: bytes) -> None:
         """Test that tiles exceeding budget overflow to disk."""
@@ -320,11 +320,11 @@ class TestByteBudgetTileCache:
         )
 
         # Act - first tile fits, second overflows
-        cache.save_sequential(LEVEL, 0, [test_tile, test_tile])
+        cache.save_sequential(KEY, 0, [test_tile, test_tile])
 
         # Assert
-        assert cache._memory_store.has(LEVEL, 0)
-        assert cache._file_store.has(LEVEL, 1)
+        assert cache._memory_store.has(KEY, 0)
+        assert cache._file_store.has(KEY, 1)
 
     def test_load_sequential(self, temp_cache_dir: UPath, test_tile: bytes) -> None:
         """Test loading sequential tiles from mixed cache."""
@@ -334,10 +334,10 @@ class TestByteBudgetTileCache:
             memory_budget_bytes=len(test_tile),
         )
         # Tile 0 in memory, tile 1 on disk
-        cache.save_sequential(LEVEL, 0, [test_tile, test_tile])
+        cache.save_sequential(KEY, 0, [test_tile, test_tile])
 
         # Act
-        tiles = list(cache.load_sequential(LEVEL, 0))
+        tiles = list(cache.load_sequential(KEY, 0))
 
         # Assert
         assert len(tiles) == 2
@@ -353,11 +353,11 @@ class TestByteBudgetTileCache:
             cache_dir=temp_cache_dir,
             memory_budget_bytes=1024,
         )
-        cache.save_sequential(LEVEL, 0, [b"tile_0", b"tile_1"])
-        cache.save_sequential(LEVEL, 3, [b"tile_3"])  # Gap at index 2
+        cache.save_sequential(KEY, 0, [b"tile_0", b"tile_1"])
+        cache.save_sequential(KEY, 3, [b"tile_3"])  # Gap at index 2
 
         # Act
-        tiles = list(cache.load_sequential(LEVEL, 0))
+        tiles = list(cache.load_sequential(KEY, 0))
 
         # Assert
         assert len(tiles) == 2
@@ -369,18 +369,18 @@ class TestByteBudgetTileCache:
             cache_dir=temp_cache_dir,
             memory_budget_bytes=len(test_tile),
         )
-        cache.save_sequential(LEVEL, 0, [test_tile, test_tile])
+        cache.save_sequential(KEY, 0, [test_tile, test_tile])
         # Positive control: tile 0 in memory, tile 1 overflowed to disk
-        assert cache._memory_store.has(LEVEL, 0)
-        assert cache._file_store.has(LEVEL, 1)
+        assert cache._memory_store.has(KEY, 0)
+        assert cache._file_store.has(KEY, 1)
 
         # Act
-        cache.clear(LEVEL)
+        cache.clear(KEY)
 
         # Assert
-        assert not cache._memory_store.has(LEVEL, 0)
-        assert not cache._file_store.has(LEVEL, 1)
-        assert list(cache.load_sequential(LEVEL, 0)) == []
+        assert not cache._memory_store.has(KEY, 0)
+        assert not cache._file_store.has(KEY, 1)
+        assert list(cache.load_sequential(KEY, 0)) == []
 
     def test_zero_budget_all_to_disk(
         self, temp_cache_dir: UPath, test_tile: bytes
@@ -393,11 +393,11 @@ class TestByteBudgetTileCache:
         )
 
         # Act
-        cache.save_sequential(LEVEL, 0, [test_tile])
+        cache.save_sequential(KEY, 0, [test_tile])
 
         # Assert
-        assert not cache._memory_store.has(LEVEL, 0)
-        assert cache._file_store.has(LEVEL, 0)
+        assert not cache._memory_store.has(KEY, 0)
+        assert cache._file_store.has(KEY, 0)
 
     def test_large_budget_all_in_memory(
         self, temp_cache_dir: UPath, test_tile: bytes
@@ -411,9 +411,30 @@ class TestByteBudgetTileCache:
         tiles = [test_tile] * 10
 
         # Act
-        cache.save_sequential(LEVEL, 0, tiles)
+        cache.save_sequential(KEY, 0, tiles)
 
         # Assert
         for i in range(10):
-            assert cache._memory_store.has(LEVEL, i)
-            assert not cache._file_store.has(LEVEL, i)
+            assert cache._memory_store.has(KEY, i)
+            assert not cache._file_store.has(KEY, i)
+
+
+@pytest.mark.unittest
+class TestFileTileStoreSegments:
+    def test_files_of_loaded_tiles_are_removed(self, temp_cache_dir: UPath) -> None:
+        # Arrange
+        cache = FileTileStore(temp_cache_dir, segment_size=30)
+        for index in range(12):
+            cache.save(KEY, index, bytes([index]) * 10)
+
+        # Act
+        loaded = [cache.load(KEY, index) for index in range(9)]
+        files_after_load = len(list(temp_cache_dir.iterdir()))
+        last = cache.load(KEY, 11)
+        cache.clear()
+
+        # Assert - only the segment holding the tiles that wait is left
+        assert loaded == [bytes([index]) * 10 for index in range(9)]
+        assert files_after_load == 1
+        assert last == bytes([11]) * 10
+        assert list(temp_cache_dir.iterdir()) == []
