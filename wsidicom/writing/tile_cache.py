@@ -22,23 +22,26 @@ from upath import UPath
 
 
 class TileCache(metaclass=ABCMeta):
-    """Tile-byte cache keyed by pyramid level and linear tile index.
+    """Tile-byte cache keyed by a caller-chosen key and linear tile index.
 
     Supports storing and draining runs of consecutive tiles for use
     when output tiles arrive out of order and need to be held until
     their position is ready to write.
+
+    The tiles of a key are kept apart from the tiles of every other key. All keys
+    share the memory budget of the cache.
     """
 
     @abstractmethod
     def save_sequential(
-        self, level: int, start_index: int, tiles: Iterable[bytes]
+        self, key: int, start_index: int, tiles: Iterable[bytes]
     ) -> None:
-        """Save consecutive tiles starting at `start_index` for `level`.
+        """Save consecutive tiles starting at `start_index` for `key`.
 
         Parameters
         ----------
-        level: int
-            Pyramid level index.
+        key: int
+            Key of the tile sequence.
         start_index: int
             Linear index of the first tile in the run.
         tiles: Iterable[bytes]
@@ -47,16 +50,16 @@ class TileCache(metaclass=ABCMeta):
         raise NotImplementedError()
 
     @abstractmethod
-    def load_sequential(self, level: int, index: int) -> Iterable[bytes]:
-        """Load and remove consecutive tiles starting at `index` for `level`.
+    def load_sequential(self, key: int, index: int) -> Iterable[bytes]:
+        """Load and remove consecutive tiles starting at `index` for `key`.
 
         Stops at the first missing index — the returned iterable contains
         only the contiguous run found in the cache.
 
         Parameters
         ----------
-        level: int
-            Pyramid level index.
+        key: int
+            Key of the tile sequence.
         index: int
             Linear index to start loading from.
 
@@ -68,8 +71,8 @@ class TileCache(metaclass=ABCMeta):
         raise NotImplementedError()
 
     @abstractmethod
-    def clear(self, level: int) -> None:
-        """Remove all cached tiles for `level`."""
+    def clear(self, key: int) -> None:
+        """Remove all cached tiles for `key`."""
         raise NotImplementedError()
 
 
@@ -89,7 +92,7 @@ class FileTileStore:
         self._cache_dir = cache_dir
         self._dir_created = False
 
-        # Maps (level, index) to the file path of the cached tile.
+        # Maps (key, index) to the file path of the cached tile.
         self._paths: dict[tuple[int, int], UPath] = {}
 
     def _ensure_dir(self) -> None:
@@ -99,33 +102,33 @@ class FileTileStore:
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._dir_created = True
 
-    def save(self, level: int, index: int, tile: bytes) -> None:
+    def save(self, key: int, index: int, tile: bytes) -> None:
         """Save tile to disk cache as raw bytes."""
         self._ensure_dir()
-        level_dir = self._cache_dir / str(level)
-        level_dir.mkdir(exist_ok=True)
-        filepath = level_dir / f"{index}.bin"
+        key_dir = self._cache_dir / str(key)
+        key_dir.mkdir(exist_ok=True)
+        filepath = key_dir / f"{index}.bin"
         filepath.write_bytes(tile)
-        self._paths[(level, index)] = filepath
+        self._paths[(key, index)] = filepath
 
-    def load(self, level: int, index: int) -> bytes | None:
+    def load(self, key: int, index: int) -> bytes | None:
         """Load and delete tile from disk cache."""
-        filepath = self._paths.pop((level, index), None)
+        filepath = self._paths.pop((key, index), None)
         if filepath is None:
             return None
         tile = filepath.read_bytes()
         filepath.unlink()
         return tile
 
-    def has(self, level: int, index: int) -> bool:
+    def has(self, key: int, index: int) -> bool:
         """Check if tile exists in disk cache."""
-        return (level, index) in self._paths
+        return (key, index) in self._paths
 
-    def clear_level(self, level: int) -> None:
-        """Delete all cached tile files for a level."""
-        level_file_keys = [key for key in self._paths if key[0] == level]
-        for key in level_file_keys:
-            filepath = self._paths.pop(key)
+    def clear_key(self, key: int) -> None:
+        """Delete all cached tile files of a key."""
+        positions = [position for position in self._paths if position[0] == key]
+        for position in positions:
+            filepath = self._paths.pop(position)
             filepath.unlink(missing_ok=True)
 
     def clear(self) -> None:
@@ -153,10 +156,10 @@ class ByteBudgetMemoryTileStore:
         self._current_bytes = 0
         self._lock = threading.Lock()
 
-        # Maps (level, index) to tile bytes.
+        # Maps (key, index) to tile bytes.
         self._cache: dict[tuple[int, int], bytes] = {}
 
-    def try_save(self, level: int, index: int, tile: bytes) -> bool:
+    def try_save(self, key: int, index: int, tile: bytes) -> bool:
         """Try to save tile to memory cache.
 
         Returns False if adding the tile would exceed the budget.
@@ -164,29 +167,29 @@ class ByteBudgetMemoryTileStore:
         with self._lock:
             if self._current_bytes + len(tile) > self._budget_bytes:
                 return False
-            self._cache[(level, index)] = tile
+            self._cache[(key, index)] = tile
             self._current_bytes += len(tile)
             return True
 
-    def load(self, level: int, index: int) -> bytes | None:
+    def load(self, key: int, index: int) -> bytes | None:
         """Load and remove tile from memory cache."""
         with self._lock:
-            tile = self._cache.pop((level, index), None)
+            tile = self._cache.pop((key, index), None)
             if tile is not None:
                 self._current_bytes -= len(tile)
             return tile
 
-    def has(self, level: int, index: int) -> bool:
+    def has(self, key: int, index: int) -> bool:
         """Check if tile exists in memory cache."""
         with self._lock:
-            return (level, index) in self._cache
+            return (key, index) in self._cache
 
-    def clear_level(self, level: int) -> None:
-        """Clear all tiles for a level from memory cache."""
+    def clear_key(self, key: int) -> None:
+        """Clear all tiles of a key from memory cache."""
         with self._lock:
-            keys = [k for k in self._cache if k[0] == level]
-            for key in keys:
-                tile = self._cache.pop(key)
+            positions = [k for k in self._cache if k[0] == key]
+            for position in positions:
+                tile = self._cache.pop(position)
                 self._current_bytes -= len(tile)
 
     @property
@@ -204,41 +207,42 @@ class ByteBudgetMemoryTileStore:
 class DictTileCache(TileCache):
     """Simple dict-based tile cache for near-raster-order tile arrival.
 
-    Uses a plain dict keyed by (level, index). Thread-safe via lock.
+    Uses a plain dict keyed by (key, index). Thread-safe via lock.
     """
 
     def __init__(self) -> None:
-        # Maps (level, index) to tile bytes.
+        super().__init__()
+        # Maps (key, index) to tile bytes.
         self._cache: dict[tuple[int, int], bytes] = {}
         self._lock = threading.Lock()
 
     def save_sequential(
-        self, level: int, start_index: int, tiles: Iterable[bytes]
+        self, key: int, start_index: int, tiles: Iterable[bytes]
     ) -> None:
         with self._lock:
             for i, tile in enumerate(tiles):
-                self._cache[(level, start_index + i)] = tile
+                self._cache[(key, start_index + i)] = tile
 
-    def load_sequential(self, level: int, index: int) -> Iterable[bytes]:
+    def load_sequential(self, key: int, index: int) -> Iterable[bytes]:
         result: list[bytes] = []
         with self._lock:
-            while (level, index) in self._cache:
-                result.append(self._cache.pop((level, index)))
+            while (key, index) in self._cache:
+                result.append(self._cache.pop((key, index)))
                 index += 1
         return result
 
-    def clear(self, level: int) -> None:
+    def clear(self, key: int) -> None:
         with self._lock:
-            keys = [k for k in self._cache if k[0] == level]
-            for key in keys:
-                del self._cache[key]
+            positions = [k for k in self._cache if k[0] == key]
+            for position in positions:
+                del self._cache[position]
 
 
 class ByteBudgetTileCache(TileCache):
     """Two-tier cache with byte-budget memory and disk overflow.
 
     Tiles are stored in memory until the budget is exceeded, then overflow
-    to disk. The memory budget is shared across all levels.
+    to disk. The memory budget is shared across all keys.
     """
 
     def __init__(
@@ -256,32 +260,33 @@ class ByteBudgetTileCache(TileCache):
             Maximum bytes to keep in memory. Tiles that would exceed this
             budget are stored on disk.
         """
+        super().__init__()
         self._memory_store = ByteBudgetMemoryTileStore(budget_bytes=memory_budget_bytes)
         self._file_store = FileTileStore(cache_dir)
         self._lock = threading.Lock()
 
     def save_sequential(
-        self, level: int, start_index: int, tiles: Iterable[bytes]
+        self, key: int, start_index: int, tiles: Iterable[bytes]
     ) -> None:
         for i, tile in enumerate(tiles):
             tile_index = start_index + i
-            if not self._memory_store.try_save(level, tile_index, tile):
-                self._file_store.save(level, tile_index, tile)
+            if not self._memory_store.try_save(key, tile_index, tile):
+                self._file_store.save(key, tile_index, tile)
 
-    def load_sequential(self, level: int, index: int) -> Iterable[bytes]:
-        tile = self._load(level, index)
+    def load_sequential(self, key: int, index: int) -> Iterable[bytes]:
+        tile = self._load(key, index)
         while tile is not None:
             yield tile
             index += 1
-            tile = self._load(level, index)
+            tile = self._load(key, index)
 
-    def clear(self, level: int) -> None:
-        self._memory_store.clear_level(level)
-        self._file_store.clear_level(level)
+    def clear(self, key: int) -> None:
+        self._memory_store.clear_key(key)
+        self._file_store.clear_key(key)
 
-    def _load(self, level: int, index: int) -> bytes | None:
+    def _load(self, key: int, index: int) -> bytes | None:
         """Load and remove tile from cache, checking memory first then disk."""
-        tile = self._memory_store.load(level, index)
+        tile = self._memory_store.load(key, index)
         if tile is not None:
             return tile
-        return self._file_store.load(level, index)
+        return self._file_store.load(key, index)

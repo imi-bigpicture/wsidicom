@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Saving levels split into several instances, e.g. by focal plane or optical path, no longer mixes up tiles between the instances, which mostly failed with "Expected N tiles, but only wrote M".
 - Saving a pyramid no longer collects the tiles of a level in memory when encoding is slower than reading.
 - `OpticalPath.add_color_space_from_icc()` now skips ICC profile descriptions that exceed the 16-character limit for `ColorSpace` after uppercasing, preventing a `ValueError` when saving the slide.
 

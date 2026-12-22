@@ -124,7 +124,7 @@ class TestTileSequencer:
         sequencer = TileSequencer(
             tile_writer=tile_writer,
             tile_cache=tile_cache,
-            level_index=0,
+            cache_key=0,
             tiled_size=tiled_size,
             focal_planes=focal_planes,
             optical_paths=optical_paths,
@@ -195,7 +195,7 @@ class TestTileSequencer:
         sequencer = TileSequencer(
             tile_writer=tile_writer,
             tile_cache=tile_cache,
-            level_index=0,
+            cache_key=0,
             tiled_size=tiled_size,
             focal_planes=focal_planes,
             optical_paths=optical_paths,
@@ -250,7 +250,7 @@ class TestTileSequencer:
         sequencer = TileSequencer(
             tile_writer=tile_writer,
             tile_cache=tile_cache,
-            level_index=0,
+            cache_key=0,
             tiled_size=tiled_size,
             focal_planes=focal_planes,
             optical_paths=optical_paths,
@@ -323,7 +323,7 @@ class TestTileSequencer:
         sequencer = TileSequencer(
             tile_writer=tile_writer,
             tile_cache=tile_cache,
-            level_index=0,
+            cache_key=0,
             tiled_size=tiled_size,
             focal_planes=focal_planes,
             optical_paths=optical_paths,
@@ -395,7 +395,7 @@ class TestTileSequencer:
         sequencer = TileSequencer(
             tile_writer=tile_writer,
             tile_cache=tile_cache,
-            level_index=0,
+            cache_key=0,
             tiled_size=tiled_size,
             focal_planes=focal_planes,
             optical_paths=optical_paths,
@@ -445,7 +445,7 @@ class TestTileSequencer:
         sequencer = TileSequencer(
             tile_writer=tile_writer,
             tile_cache=tile_cache,
-            level_index=0,
+            cache_key=0,
             tiled_size=tiled_size,
             focal_planes=focal_planes,
             optical_paths=optical_paths,
@@ -479,7 +479,7 @@ class TestTileSequencer:
         sequencer = TileSequencer(
             tile_writer=tile_writer,
             tile_cache=tile_cache,
-            level_index=0,
+            cache_key=0,
             tiled_size=tiled_size,
             focal_planes=focal_planes,
             optical_paths=optical_paths,
@@ -519,7 +519,7 @@ class TestTileSequencer:
         sequencer = TileSequencer(
             tile_writer=tile_writer,
             tile_cache=tile_cache,
-            level_index=0,
+            cache_key=0,
             tiled_size=tiled_size,
             focal_planes=focal_planes,
             optical_paths=optical_paths,
@@ -548,7 +548,7 @@ class TestTileSequencer:
         writer = TileSequencer(
             tile_writer=tile_writer,
             tile_cache=tile_cache,
-            level_index=0,
+            cache_key=0,
             tiled_size=tiled_size,
             focal_planes=focal_planes,
             optical_paths=optical_paths,
@@ -615,7 +615,7 @@ def _run_with_real_cache(
     sequencer = TileSequencer(
         tile_writer=tile_writer,
         tile_cache=real_cache,
-        level_index=0,
+        cache_key=0,
         tiled_size=tiled_size,
         focal_planes=focal_planes,
         optical_paths=optical_paths,
@@ -880,7 +880,7 @@ def _run_with_byte_budget_cache(
     sequencer = TileSequencer(
         tile_writer=tile_writer,
         tile_cache=real_cache,
-        level_index=0,
+        cache_key=0,
         tiled_size=tiled_size,
         focal_planes=focal_planes,
         optical_paths=optical_paths,
@@ -1061,7 +1061,7 @@ def _run_with_dict_cache_fifo(
     sequencer = TileSequencer(
         tile_writer=tile_writer,
         tile_cache=dict_cache,
-        level_index=0,
+        cache_key=0,
         tiled_size=tiled_size,
         focal_planes=focal_planes,
         optical_paths=optical_paths,

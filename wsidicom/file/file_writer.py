@@ -1205,6 +1205,10 @@ class PyramidFileWriter(BaseFileWriter):
         # instance-split bucket) is an independent cascade chain, producing one
         # instance per written level in the segment.
         tile_cache = self._create_tile_cache(temp_dir)
+        # Every written instance has a key of its own in the shared tile cache, so
+        # that instances of one level, for example split by focal plane, do not take
+        # each other's tiles.
+        cache_keys = itertools.count()
         level_chains: list[LevelChain] = []
         read_levels_sorted = sorted(read_levels)
         for segment_position, read_level in enumerate(read_levels_sorted):
@@ -1235,6 +1239,7 @@ class PyramidFileWriter(BaseFileWriter):
                             block_downsampler=block_downsampler,
                             encoder_pool=encoder_pool,
                             tile_cache=tile_cache,
+                            cache_keys=cache_keys,
                             token=token,
                         )
                     )
@@ -1254,6 +1259,7 @@ class PyramidFileWriter(BaseFileWriter):
         block_downsampler: BlockDownsampler,
         encoder_pool: EncoderPool,
         tile_cache: TileCache,
+        cache_keys: Iterator[int],
         token: CancellationToken,
     ) -> LevelChain:
         """Build the cascade chain for one instance-split bucket of one segment.
@@ -1283,6 +1289,8 @@ class PyramidFileWriter(BaseFileWriter):
             Shared pool for encode work.
         tile_cache: TileCache
             Shared tile cache of the written levels.
+        cache_keys: Iterator[int]
+            Gives each written instance a key of its own in the tile cache.
         token: CancellationToken
             Shared cancellation token.
 
@@ -1391,6 +1399,7 @@ class PyramidFileWriter(BaseFileWriter):
                     level_index=level_index,
                     dataset=dataset,
                     tile_cache=tile_cache,
+                    cache_key=next(cache_keys),
                     tiled_size=tiled_size,
                     queue_maxsize=self._queue_maxsize,
                     focal_planes=planes,
@@ -1422,6 +1431,7 @@ class PyramidFileWriter(BaseFileWriter):
                     level_index=level_index,
                     dataset=dataset,
                     tile_cache=tile_cache,
+                    cache_key=next(cache_keys),
                     tiled_size=tiled_size,
                     queue_maxsize=self._queue_maxsize,
                     focal_planes=planes,

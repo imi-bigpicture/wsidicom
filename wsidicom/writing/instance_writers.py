@@ -94,6 +94,7 @@ class PyramidLevelWriter:
         level_index: int,
         dataset: WsiDataset,
         tile_cache: TileCache,
+        cache_key: int,
         tiled_size: Size,
         queue_maxsize: int = 100,
         *,
@@ -111,6 +112,9 @@ class PyramidLevelWriter:
             DICOM dataset describing this level's instance.
         tile_cache: TileCache
             Cache for out-of-order tile reordering inside the sequencer.
+        cache_key: int
+            Key of the tiles of this writer in the tile cache. Must not be used
+            by another writer of the cache.
         tiled_size: Size
             Tiled size (columns, rows) of this level.
         queue_maxsize: int = 100
@@ -126,6 +130,7 @@ class PyramidLevelWriter:
         self._level_index = level_index
         self._dataset = dataset
         self._tile_cache = tile_cache
+        self._cache_key = cache_key
         self._focal_planes = focal_planes
         self._optical_paths = optical_paths
         self._tiled_size = tiled_size
@@ -163,7 +168,7 @@ class PyramidLevelWriter:
         self._tile_sequencer = TileSequencer(
             tile_writer=tile_writer,
             tile_cache=self._tile_cache,
-            level_index=self._level_index,
+            cache_key=self._cache_key,
             tiled_size=self._tiled_size,
             focal_planes=self._focal_planes,
             optical_paths=self._optical_paths,
