@@ -72,42 +72,6 @@ class ShutdownSentinel:
         return True
 
 
-class CompletionTracker:
-    """Thread-safe counter with `wait_for_zero` blocking semantics.
-
-    Increments and decrements may interleave freely across threads; a
-    thread waiting in `wait_for_zero` resumes once the count reaches zero.
-    """
-
-    def __init__(self) -> None:
-        self._pending = 0
-        self._condition = Condition()
-
-    def increment(self) -> None:
-        """Increase the pending count by one."""
-        with self._condition:
-            self._pending += 1
-
-    def decrement(self) -> None:
-        """Decrease the pending count by one.
-
-        Wakes any threads blocked in `wait_for_zero` if the count reaches zero.
-        """
-        with self._condition:
-            self._pending -= 1
-            if self._pending == 0:
-                self._condition.notify_all()
-
-    def wait_for_zero(self) -> None:
-        """Block until the pending count reaches zero.
-
-        Returns immediately if the count is already zero.
-        """
-        with self._condition:
-            while self._pending > 0:
-                self._condition.wait()
-
-
 class Cancelled(Exception):
     """Raised by `CancelableQueue.get`/`put` once its token has been cancelled.
 

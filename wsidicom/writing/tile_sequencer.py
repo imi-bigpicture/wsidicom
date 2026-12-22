@@ -56,7 +56,7 @@ class TileSequencer:
         self,
         tile_writer: TileWriter,
         tile_cache: TileCache,
-        level_index: int,
+        cache_key: int,
         tiled_size: Size,
         focal_planes: Sequence[float],
         optical_paths: Sequence[str],
@@ -71,8 +71,8 @@ class TileSequencer:
             Underlying writer for actual tile writing.
         tile_cache: TileCache
             Cache for out-of-order tiles (injected dependency).
-        level_index: int
-            Pyramid level index, used as cache key.
+        cache_key: int
+            Key of the sequence of tiles of this sequencer in the tile cache.
         tiled_size: Size
             Size of tiled image (width and height in tiles).
         focal_planes: Sequence[float]
@@ -89,7 +89,7 @@ class TileSequencer:
         """
         self._tile_writer = tile_writer
         self._tile_cache = tile_cache
-        self._level_index = level_index
+        self._cache_key = cache_key
         self._tiled_size = tiled_size
         self._focal_planes = focal_planes
         self._optical_paths = optical_paths
@@ -144,7 +144,7 @@ class TileSequencer:
         """
         if self._worker_thread.is_alive():
             self._worker_thread.join(timeout=timeout)
-        self._tile_cache.clear(self._level_index)
+        self._tile_cache.clear(self._cache_key)
 
     def _writer_loop(self) -> None:
         """Run the main loop of the worker thread.
@@ -191,12 +191,12 @@ class TileSequencer:
             written_tiles += self._tile_writer.write_tiles(batch.tiles)
             if written_tiles < self._total_tiles:
                 consecutive_tiles = self._tile_cache.load_sequential(
-                    self._level_index, written_tiles
+                    self._cache_key, written_tiles
                 )
                 written_tiles += self._tile_writer.write_tiles(consecutive_tiles)
         else:
             self._tile_cache.save_sequential(
-                self._level_index, batch_start_index, batch.tiles
+                self._cache_key, batch_start_index, batch.tiles
             )
         return written_tiles
 

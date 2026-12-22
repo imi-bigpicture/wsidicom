@@ -25,11 +25,13 @@ from wsidicom.codec import Encoder, Recoder
 from wsidicom.geometry import Point
 from wsidicom.instance import ImageData
 from wsidicom.thread import CancellationToken, FifoCancelableQueue
-from wsidicom.writing.models import EncodeTask, EncodingTaskResult, RecodeTask
+from wsidicom.writing.models import EncodingTaskResult
+from wsidicom.writing.tasks import EncodeTask, RecodeTask
 from wsidicom.writing.tile_readers import (
     EncodedTileReader,
     PassthroughEncodedTileSubmitter,
     RecodeEncodedTileSubmitter,
+    TileAccumulator,
     TranscodeTileReader,
 )
 
@@ -39,13 +41,17 @@ ENCODED_TILES = [b"tile_0_0", b"tile_1_0", b"tile_0_1"]
 
 
 @dataclass
-class RecordingAccumulator:
+class RecordingAccumulator(TileAccumulator):
     """Accumulator that records the decoded tiles it is given."""
 
-    chain_depth: int = 1
+    depth: int = 1
     """Number of generated levels in the cascade starting from this one."""
     added: list[tuple[int, int, int, int, np.ndarray]] = field(default_factory=list)
     """The tiles added, as (x, y, z, path, tile)."""
+
+    @property
+    def chain_depth(self) -> int:
+        return self.depth
 
     def add_tile(self, x: int, y: int, z: int, path: int, tile: np.ndarray) -> None:
         self.added.append((x, y, z, path, tile))
@@ -188,7 +194,7 @@ class TestEncodedTileReader:
 
     @pytest.mark.parametrize(
         ["accumulator", "expected"],
-        [(None, 0), (RecordingAccumulator(chain_depth=3), 3)],
+        [(None, 0), (RecordingAccumulator(depth=3), 3)],
     )
     def test_reports_accumulator_chain_depth(
         self,

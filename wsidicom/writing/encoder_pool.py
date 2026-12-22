@@ -15,10 +15,8 @@
 """Priority-based encoder pool for parallel tile encoding."""
 
 import contextlib
-from concurrent.futures import ThreadPoolExecutor
 from threading import Thread
 from types import TracebackType
-from typing import Any
 
 from wsidicom.thread import (
     CancelableQueue,
@@ -28,22 +26,25 @@ from wsidicom.thread import (
     ShutdownSentinel,
     WriteOnlyQueue,
 )
-from wsidicom.writing.models import (
-    CascadedTile,
-    DownsampleEncodeTask,
-    EncodeTask,
-    EncodingTaskResult,
-    RecodeTask,
-)
+from wsidicom.writing.tasks import CoordinatePriority
 
 
 class EncoderPool:
-    """Pool of encoder workers using ThreadPoolExecutor."""
+    """Pool of encoder worker threads taking tasks from a bounded priority queue.
+
+    The queue is the only place tasks wait, so a full queue stops the producers
+    until a worker takes a task.
+
+    A worker never puts on the task queue. A task that follows from another is
+    run by the same worker. A worker therefore only waits
+    for output queues, and the producers waiting for the task queue can not be
+    part of a cycle.
+    """
 
     def __init__(
         self,
         num_workers: int,
-        input_queue_maxsize: int = 100,
+        input_queue_maxsize: int | None = None,
         *,
         token: CancellationToken,
     ) -> None:
@@ -53,161 +54,79 @@ class EncoderPool:
         ----------
         num_workers: int
             Number of encoder worker threads.
-        input_queue_maxsize: int
-            Maximum size of input queue. Provides backpressure when full.
+        input_queue_maxsize: int | None
+            Maximum number of tasks waiting for a worker. If None, the number of
+            workers. Provides backpressure when full.
         token: CancellationToken
             Shared cancellation token for fail-fast teardown. A worker that
             fails cancels it, and all blocking queue operations observe it so
             the pipeline unwinds instead of deadlocking.
+
+        Raises
+        ------
+        ValueError
+            If `num_workers` is below 1.
         """
+        if num_workers < 1:
+            raise ValueError(f"Number of workers must be at least 1, not {num_workers}")
         self._token = token
-        self._input_queue: CancelableQueue[
-            EncodeTask | RecodeTask | DownsampleEncodeTask | ShutdownSentinel
-        ] = PriorityCancelableQueue(maxsize=input_queue_maxsize)
-        self._executor = ThreadPoolExecutor(
-            max_workers=num_workers, thread_name_prefix="EncoderWorker"
+        self._input_queue: CancelableQueue[CoordinatePriority | ShutdownSentinel] = (
+            PriorityCancelableQueue(maxsize=input_queue_maxsize or num_workers)
         )
-        self._dispatcher_thread = Thread(
-            target=self._dispatcher_loop, name="EncoderDispatcher", daemon=False
-        )
+        self._workers = [
+            Thread(target=self._worker_loop, name=f"EncoderWorker-{index}")
+            for index in range(num_workers)
+        ]
 
     def start(self) -> None:
-        """Start the dispatcher thread."""
-        if self._dispatcher_thread.is_alive():
+        """Start the worker threads."""
+        if any(worker.is_alive() for worker in self._workers):
             raise RuntimeError("Encoder pool is already running")
-        self._dispatcher_thread.start()
+        for worker in self._workers:
+            worker.start()
 
     @property
-    def queue(self) -> WriteOnlyQueue[EncodeTask | RecodeTask | DownsampleEncodeTask]:
+    def queue(self) -> WriteOnlyQueue[CoordinatePriority]:
         """The queue for submitting encoding tasks."""
         return self._input_queue
 
     def shutdown(self, wait: bool = True) -> None:
-        """Shutdown the encoder pool.
+        """Shutdown the encoder pool, after the submitted tasks are done.
 
         Parameters
         ----------
         wait: bool
-            If True, wait for dispatcher and executor to finish.
+            If True, wait for the workers to finish.
         """
-        # Cancel-aware: on the cancel path the dispatcher has already exited and
-        # nothing drains the input queue, so a plain put could block forever.
+        running = [worker for worker in self._workers if worker.is_alive()]
+        # One sentinel per worker, sorted after all tasks. Cancel-aware: on the
+        # cancel path the workers have exited and nothing drains the queue.
         with contextlib.suppress(Cancelled):
-            self._input_queue.put(ShutdownSentinel(), self._token)
-        if wait and self._dispatcher_thread.is_alive():
-            self._dispatcher_thread.join()
+            for _ in running:
+                self._input_queue.put(ShutdownSentinel(), self._token)
+        if wait:
+            for worker in running:
+                worker.join()
 
-        self._executor.shutdown(wait=wait)
+    def _worker_loop(self) -> None:
+        """Run tasks until a `ShutdownSentinel`, or the token is cancelled.
 
-    def _dispatcher_loop(self) -> None:
-        """Dispatcher thread: pulls from priority queue, submits to executor.
+        A task that follows from another is run here rather than queued, as a
+        worker waiting for the task queue could deadlock the pool.
 
-        Exits on a `ShutdownSentinel` (graceful) or once the token is cancelled
-        (fail-fast).
+        Any failure cancels the token, which is the single failure channel.
         """
         try:
             task = self._input_queue.get(self._token)
             while not isinstance(task, ShutdownSentinel):
-                self._executor.submit(self._dispatch_task, task)
+                next_task: CoordinatePriority | None = task
+                while next_task is not None and not self._token.is_cancelled():
+                    next_task = next_task.run(self._token)
                 task = self._input_queue.get(self._token)
         except Cancelled:
             return
-
-    def _dispatch_task(
-        self, task: EncodeTask | RecodeTask | DownsampleEncodeTask
-    ) -> None:
-        """Dispatch a task to the appropriate handler."""
-        if isinstance(task, DownsampleEncodeTask):
-            self._downsample_and_encode(task)
-        elif isinstance(task, RecodeTask):
-            self._recode(task)
-        else:
-            self._encode(task)
-
-    def _safe_put(self, queue: WriteOnlyQueue[Any], item: Any) -> None:
-        """Put on a downstream queue, observing the cancellation token.
-
-        Swallows `Cancelled` (raised when the token cancels while waiting on a
-        full queue) so a worker tearing down does not raise; the originating
-        failure is already held by the token.
-        """
-        with contextlib.suppress(Cancelled):
-            queue.put(item, self._token)
-
-    def _encode(self, task: EncodeTask) -> None:
-        """Encode tiles and submit the result to the output queue.
-
-        Any failure, including one raised while handing the result off, cancels
-        the token (the single failure channel) and the pipeline unwinds without a
-        result. A put that raised outside it would be swallowed by the worker's
-        future and silently drop the tiles.
-        """
-        try:
-            self._safe_put(
-                task.output_queue,
-                EncodingTaskResult(
-                    coordinates=task.coordinates,
-                    tiles=[task.encoder.encode(tile) for tile in task.tiles],
-                ),
-            )
-        except Exception as exception:
+        except BaseException as exception:
             self._token.cancel(exception)
-
-    def _recode(self, task: RecodeTask) -> None:
-        """Recode encoded tiles with the task's recoder and submit them.
-
-        Failures cancel the token, as for `_encode`.
-        """
-        try:
-            self._safe_put(
-                task.output_queue,
-                EncodingTaskResult(
-                    coordinates=task.coordinates,
-                    tiles=[task.recoder.recode(tile) for tile in task.tiles],
-                ),
-            )
-        except Exception as exception:
-            self._token.cancel(exception)
-
-    def _downsample_and_encode(self, task: DownsampleEncodeTask) -> None:
-        """Stitch and downsample a block, encode it, and cascade it.
-
-        A level with no output queue produces no output: it is downsampled and
-        cascaded to feed the level above, but never encoded.
-
-        Any failure, including one raised while handing a result off, cancels the
-        token: that is the single failure channel, and a put that raised outside
-        it would be swallowed by the worker's future and silently drop a tile. The
-        cascade push always precedes the tracker decrement so a level's shutdown
-        (which waits for the tracker to reach zero) cannot forward its sentinel
-        ahead of a cascaded tile.
-        """
-        try:
-            downsampled = task.block_downsampler.downsample(task.tiles)
-            if task.output_queue is not None:
-                encoded = [task.encoder.encode(downsampled)]
-                self._safe_put(
-                    task.output_queue,
-                    EncodingTaskResult(
-                        coordinates=task.coordinates,
-                        tiles=encoded,
-                    ),
-                )
-            if task.cascade_queue is not None:
-                self._safe_put(
-                    task.cascade_queue,
-                    CascadedTile(
-                        x_index=task.coordinates.x_index,
-                        y_index=task.coordinates.y_index,
-                        z_index=task.coordinates.z_index,
-                        optical_path_index=task.coordinates.optical_path_index,
-                        tile=downsampled,
-                    ),
-                )
-        except Exception as exception:
-            self._token.cancel(exception)
-        finally:
-            task.cascade_tracker.decrement()
 
     def __enter__(self) -> "EncoderPool":
         """Context manager entry."""

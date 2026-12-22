@@ -14,6 +14,7 @@
 
 """Tests for EncoderPool."""
 
+from threading import Event, Thread, active_count
 from typing import cast
 
 import numpy as np
@@ -26,19 +27,20 @@ from wsidicom.geometry import Size
 from wsidicom.stitcher import NumpyStitcher
 from wsidicom.thread import (
     CancellationToken,
-    CompletionTracker,
-    FifoCancelableQueue,
     PriorityCancelableQueue,
 )
 from wsidicom.writing.block_downsampler import BlockDownsampler
 from wsidicom.writing.encoder_pool import EncoderPool
 from wsidicom.writing.models import (
-    DownsampleEncodeTask,
-    EncodeTask,
+    CascadedTile,
     EncodingTaskResult,
     PyramidTilePosition,
-    RecodeTask,
 )
+from wsidicom.writing.pyramid_tile_accumulator import (
+    PyramidTileAccumulator,
+    SubmittingTileAccumulator,
+)
+from wsidicom.writing.tasks import DownsampleEncodeTask, EncodeTask, RecodeTask
 
 
 class ArrayEq:
@@ -229,7 +231,6 @@ class TestMixedTaskPriorityQueue:
             encoder=encoder,
             block_downsampler=decoy.mock(cls=BlockDownsampler),
             output_queue=PriorityCancelableQueue(),
-            cascade_tracker=CompletionTracker(),
         )
 
         # Act
@@ -262,7 +263,6 @@ class TestMixedTaskPriorityQueue:
             encoder=encoder,
             block_downsampler=decoy.mock(cls=BlockDownsampler),
             output_queue=PriorityCancelableQueue(),
-            cascade_tracker=CompletionTracker(),
         )
 
         # Act
@@ -492,8 +492,9 @@ class TestEncoderPool:
         blank_tile: np.ndarray,
         token: CancellationToken,
     ) -> None:
-        """Test that shutdown properly stops dispatcher and executor."""
+        """Test that shutdown stops all workers."""
         # Arrange
+        threads_before = active_count()
         pool = EncoderPool(
             num_workers=4,
             token=token,
@@ -504,7 +505,7 @@ class TestEncoderPool:
         pool.shutdown(wait=True)
 
         # Assert
-        assert not pool._dispatcher_thread.is_alive()
+        assert active_count() == threads_before
 
     def test_downsample_and_encode(
         self,
@@ -531,8 +532,7 @@ class TestEncoderPool:
         output_queue: PriorityCancelableQueue[EncodingTaskResult] = (
             PriorityCancelableQueue()
         )
-        cascade_queue: FifoCancelableQueue = FifoCancelableQueue()
-        tracker = CompletionTracker()
+        next_accumulator = decoy.mock(cls=PyramidTileAccumulator)
 
         coordinates = PyramidTilePosition(
             level=1, x_index=0, y_index=0, z_index=0, optical_path_index=0
@@ -547,7 +547,6 @@ class TestEncoderPool:
                 np.full((256, 256, 3), (150, 0, 0), dtype=dtype),
             ],
         ]
-        tracker.increment()
         task = DownsampleEncodeTask(
             coordinates=coordinates,
             tiles=tiles,
@@ -556,8 +555,7 @@ class TestEncoderPool:
                 downsampler, stitcher, Size(256, 256), blank_tile
             ),
             output_queue=output_queue,
-            cascade_tracker=tracker,
-            cascade_queue=cascade_queue,
+            next_accumulator=next_accumulator,
         )
 
         # Act
@@ -573,16 +571,10 @@ class TestEncoderPool:
         assert result.tiles == [b"encoded"]
 
         # Assert - downsampled tile cascaded
-        assert cascade_queue.qsize() == 1
-        cascaded = cascade_queue.get(token)
-        assert cascaded.tile is downsampled
-        assert cascaded.x_index == 0
-        assert cascaded.y_index == 0
-        assert cascaded.z_index == 0
-        assert cascaded.optical_path_index == 0
-
-        # Assert - tracker decremented to zero
-        tracker.wait_for_zero()
+        decoy.verify(
+            next_accumulator.accumulate(CascadedTile(0, 0, 0, 0, downsampled)),
+            times=1,
+        )
 
     def test_downsample_uses_reduce_fast_path(
         self,
@@ -605,7 +597,6 @@ class TestEncoderPool:
         output_queue: PriorityCancelableQueue[EncodingTaskResult] = (
             PriorityCancelableQueue()
         )
-        tracker = CompletionTracker()
 
         coordinates = PyramidTilePosition(
             level=2, x_index=1, y_index=0, z_index=0, optical_path_index=0
@@ -615,7 +606,6 @@ class TestEncoderPool:
             [np.full((256, 256, 3), (100, 0, 0), dtype=dtype)],
             [np.full((256, 256, 3), (200, 0, 0), dtype=dtype)],
         ]
-        tracker.increment()
         task = DownsampleEncodeTask(
             coordinates=coordinates,
             tiles=tiles,
@@ -624,8 +614,6 @@ class TestEncoderPool:
                 downsampler, stitcher, Size(256, 256), blank_tile
             ),
             output_queue=output_queue,
-            cascade_tracker=tracker,
-            cascade_queue=None,
         )
 
         # Act
@@ -642,9 +630,6 @@ class TestEncoderPool:
         decoy.verify(
             downsampler.downsample(matchers.Anything(), matchers.Anything()), times=0
         )
-
-        # Assert - tracker decremented
-        tracker.wait_for_zero()
 
     def test_downsample_without_output_queue_cascades_without_encoding(
         self,
@@ -667,9 +652,7 @@ class TestEncoderPool:
         stitched = np.full((256, 256, 3), (80, 80, 80), dtype=dtype)
         decoy.when(stitcher.stitch_grid(matchers.Anything())).then_return(stitched)
 
-        cascade_queue: FifoCancelableQueue = FifoCancelableQueue()
-        tracker = CompletionTracker()
-        tracker.increment()
+        next_accumulator = decoy.mock(cls=PyramidTileAccumulator)
         task = DownsampleEncodeTask(
             coordinates=PyramidTilePosition(
                 level=1, x_index=0, y_index=0, z_index=0, optical_path_index=0
@@ -683,8 +666,7 @@ class TestEncoderPool:
                 downsampler, stitcher, tile_size, blank_tile
             ),
             output_queue=None,
-            cascade_tracker=tracker,
-            cascade_queue=cascade_queue,
+            next_accumulator=next_accumulator,
         )
 
         # Act
@@ -695,10 +677,11 @@ class TestEncoderPool:
             pool.queue.put(task, token)
 
         # Assert - the downsampled tile is cascaded, and never encoded
-        assert cascade_queue.qsize() == 1
-        assert cascade_queue.get(token).tile is stitched
+        decoy.verify(
+            next_accumulator.accumulate(CascadedTile(0, 0, 0, 0, stitched)),
+            times=1,
+        )
         decoy.verify(encoder.encode(matchers.Anything()), times=0)
-        tracker.wait_for_zero()
 
     def test_downsample_edge_block_is_padded_to_tile_size(
         self,
@@ -724,10 +707,8 @@ class TestEncoderPool:
         output_queue: PriorityCancelableQueue[EncodingTaskResult] = (
             PriorityCancelableQueue()
         )
-        tracker = CompletionTracker()
         # 1x2 edge block: one row of two tiles, i.e. no tile row below it.
         tiles = [[np.full((256, 256, 3), (10, 20, 30), dtype=dtype) for _ in range(2)]]
-        tracker.increment()
         task = DownsampleEncodeTask(
             coordinates=PyramidTilePosition(
                 level=1, x_index=0, y_index=0, z_index=0, optical_path_index=0
@@ -738,7 +719,6 @@ class TestEncoderPool:
                 PillowDownsampler(), NumpyStitcher(), tile_size, blank_tile
             ),
             output_queue=output_queue,
-            cascade_tracker=tracker,
         )
 
         # Act
@@ -756,9 +736,7 @@ class TestEncoderPool:
         assert np.array_equal(padded[0, 0], np.array([10, 20, 30], dtype))
         assert np.array_equal(padded[200, 0], np.array([255, 255, 255], dtype))
 
-        tracker.wait_for_zero()
-
-    def test_downsample_failure_cancels_token_and_decrements(
+    def test_downsample_failure_cancels_token(
         self,
         decoy: Decoy,
         dtype: np.dtype,
@@ -767,7 +745,7 @@ class TestEncoderPool:
         blank_tile: np.ndarray,
         token: CancellationToken,
     ) -> None:
-        """A downsampler exception cancels the token and still decrements the tracker."""
+        """A downsampler exception cancels the token."""
         # Arrange
         encoder = decoy.mock(cls=Encoder)
         decoy.when(downsampler.commutes_with_stitch).then_return(False)
@@ -781,7 +759,6 @@ class TestEncoderPool:
         output_queue: PriorityCancelableQueue[EncodingTaskResult] = (
             PriorityCancelableQueue()
         )
-        tracker = CompletionTracker()
 
         coordinates = PyramidTilePosition(
             level=1, x_index=0, y_index=0, z_index=0, optical_path_index=0
@@ -789,7 +766,6 @@ class TestEncoderPool:
         tiles = [
             [np.zeros((256, 256, 3), dtype=dtype) for _ in range(2)] for _ in range(2)
         ]
-        tracker.increment()
         task = DownsampleEncodeTask(
             coordinates=coordinates,
             tiles=tiles,
@@ -798,8 +774,6 @@ class TestEncoderPool:
                 downsampler, stitcher, Size(256, 256), blank_tile
             ),
             output_queue=output_queue,
-            cascade_tracker=tracker,
-            cascade_queue=None,
         )
 
         # Act
@@ -814,8 +788,93 @@ class TestEncoderPool:
         assert isinstance(token.exception, RuntimeError)
         assert output_queue.qsize() == 0
 
-        # Assert - tracker still decremented (no leak)
-        tracker.wait_for_zero()
+    def test_full_queue_blocks_producer(
+        self, decoy: Decoy, token: CancellationToken
+    ) -> None:
+        """Only the running and the queued tasks are taken from the producer."""
+        # Arrange
+        release = Event()
+        encoder = decoy.mock(cls=Encoder)
+        tile = np.zeros((4, 4, 3), dtype=np.uint8)
+
+        def encode(_: np.ndarray) -> bytes:
+            release.wait(timeout=10)
+            return b"encoded"
+
+        decoy.when(encoder.encode(matchers.Anything())).then_do(encode)
+        output_queue: PriorityCancelableQueue[EncodingTaskResult] = (
+            PriorityCancelableQueue()
+        )
+        tasks = [
+            EncodeTask(
+                coordinates=PyramidTilePosition(0, x, 0, 0, 0),
+                tiles=[tile],
+                encoder=encoder,
+                output_queue=output_queue,
+            )
+            for x in range(6)
+        ]
+        submitted: list[EncodeTask] = []
+        submitted_while_blocked = 0
+
+        with EncoderPool(num_workers=2, token=token) as pool:
+
+            def produce() -> None:
+                for task in tasks:
+                    pool.queue.put(task, token)
+                    submitted.append(task)
+
+            producer = Thread(target=produce)
+
+            # Act
+            producer.start()
+            producer.join(timeout=0.5)
+            submitted_while_blocked = len(submitted)
+            release.set()
+            producer.join(timeout=10)
+
+        # Assert - two running and two queued, and the rest once workers are free
+        assert submitted_while_blocked == 4
+        assert output_queue.qsize() == 6
+
+    def test_cascade_completes_with_one_worker_and_one_queue_slot(
+        self, decoy: Decoy, token: CancellationToken
+    ) -> None:
+        """Follow-up levels are run by the worker, so need no place in the queue."""
+        # Arrange
+        encoder = decoy.mock(cls=Encoder)
+        decoy.when(encoder.encode(matchers.Anything())).then_return(b"encoded")
+        tile_size = Size(4, 4)
+        block_downsampler = BlockDownsampler(
+            PillowDownsampler(),
+            NumpyStitcher(),
+            tile_size,
+            np.zeros((4, 4, 3), dtype=np.uint8),
+        )
+        output_queues: list[PriorityCancelableQueue[EncodingTaskResult]] = []
+        with EncoderPool(num_workers=1, input_queue_maxsize=1, token=token) as pool:
+            accumulator: PyramidTileAccumulator | None = None
+            for level, input_width in [(3, 2), (2, 4), (1, 8)]:
+                output_queues.append(PriorityCancelableQueue())
+                accumulator = PyramidTileAccumulator(
+                    level_index=level,
+                    input_tiled_size=Size(input_width, input_width),
+                    next_accumulator=accumulator,
+                    output_queue=output_queues[-1],
+                    block_downsampler=block_downsampler,
+                    encoder=encoder,
+                )
+            assert accumulator is not None
+            feeder = SubmittingTileAccumulator(accumulator, pool.queue, token)
+
+            # Act
+            for y in range(8):
+                for x in range(8):
+                    feeder.add_tile(x, y, 0, 0, np.zeros((4, 4, 3), dtype=np.uint8))
+
+        # Assert
+        assert token.is_cancelled() is False
+        assert [queue.qsize() for queue in output_queues] == [1, 4, 16]
 
 
 @pytest.mark.unittest
@@ -899,3 +958,16 @@ class TestEncoderPoolRecode:
         assert token.is_cancelled() is True
         assert isinstance(token.exception, ValueError)
         assert output_queue.qsize() == 0
+
+
+@pytest.mark.unittest
+class TestEncoderPoolWorkers:
+    @pytest.mark.parametrize("num_workers", [0, -1])
+    def test_fewer_than_one_worker_raises(
+        self, num_workers: int, token: CancellationToken
+    ) -> None:
+        # Arrange
+
+        # Act & Assert
+        with pytest.raises(ValueError, match="at least 1"):
+            EncoderPool(num_workers=num_workers, token=token)

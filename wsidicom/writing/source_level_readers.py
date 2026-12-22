@@ -208,14 +208,25 @@ class SourceLevelReader(metaclass=ABCMeta):
             ),
             2,
         )
-        if self.accumulator_chain_depth > 0:
+        depth = self.accumulator_chain_depth
+        if depth > 1:
+            # Read one block of the top of the chain at a time, so that every
+            # accumulator completes its blocks before the next is started.
+            block = 2**depth
+            for block_y in range(0, height, block):
+                for block_x in range(0, width, block):
+                    yield from self._iter_block_recursive(
+                        block_x,
+                        block_y,
+                        min(block_x + block, width),
+                        min(block_y + block, height),
+                        chunk_width,
+                        depth,
+                    )
+        elif depth == 1:
+            # Rows in pairs complete the blocks, and allow wide batches.
             yield from self._iter_block_recursive(
-                0,
-                0,
-                width,
-                height,
-                chunk_width,
-                self.accumulator_chain_depth,
+                0, 0, width, height, chunk_width, depth
             )
         else:
             for y in range(height):

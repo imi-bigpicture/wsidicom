@@ -43,7 +43,6 @@ from wsidicom.file.wsi_file import (
     WsiLevelFile,
     WsiThumbnailFile,
 )
-from wsidicom.geometry import Size
 from wsidicom.group import Instances, Label, Level, Overview, Thumbnail
 from wsidicom.instance import (
     ConcatenationPart,
@@ -70,10 +69,8 @@ from wsidicom.writing.group_tile_sources import (
     TranscodingGroupTileSource,
 )
 from wsidicom.writing.instance_writers import (
-    GeneratedPyramidLevelWriter,
     GroupInstanceWriter,
     PyramidLevelWriter,
-    SourcePyramidLevelWriter,
 )
 from wsidicom.writing.output_encoding import (
     CopiedEncoding,
@@ -83,7 +80,7 @@ from wsidicom.writing.output_encoding import (
 )
 from wsidicom.writing.pyramid_tile_accumulator import (
     PyramidTileAccumulator,
-    WritingPyramidTileAccumulator,
+    SubmittingTileAccumulator,
 )
 from wsidicom.writing.source_level_readers import (
     FeedingSourceLevelReader,
@@ -920,7 +917,7 @@ class PyramidFileWriter(BaseFileWriter):
         regenerate_pyramid: bool = False,
         instance_number_start: int = 1,
         queue_maxsize: int = 100,
-        memory_budget_bytes: int | None = None,
+        memory_budget_bytes: int | None = 256 * 1024 * 1024,
         source_workers: int | None = None,
         chunk_size: int | None = None,
         metadata: WsiMetadata | None = None,
@@ -963,8 +960,8 @@ class PyramidFileWriter(BaseFileWriter):
         queue_maxsize: int
             Maximum size of the TileSequencer priority queue per level.
         memory_budget_bytes: Optional[int]
-            Byte budget for the memory tier of the tile cache. When set,
-            uses ByteBudgetTileCache instead of DictTileCache.
+            Byte budget for the encoded tiles waiting to be written in memory.
+            Tiles over the budget are kept on disk. None for no limit.
         source_workers: Optional[int]
             Number of worker threads for source tile reading. Defaults to
             None (= use max_threads). Set to 1 for thread-unsafe sources
@@ -1027,13 +1024,12 @@ class PyramidFileWriter(BaseFileWriter):
             tile_size=self._pyramid.base_level.tile_size,
             blank_tile=source_image_data.blank_tile,
         )
-        temp_dir = UPath(tempfile.mkdtemp(prefix="wsidicom_pull_"))
-
         token = CancellationToken()
         encoder_pool = EncoderPool(
             num_workers=self._max_threads,
             token=token,
         )
+        temp_dir = UPath(tempfile.mkdtemp(prefix="wsidicom_pull_"))
         try:
             encoded_level_writers: list[EncodedLevelWriter] = []
             level_writers: list[PyramidLevelWriter] = []
@@ -1209,6 +1205,10 @@ class PyramidFileWriter(BaseFileWriter):
         # instance-split bucket) is an independent cascade chain, producing one
         # instance per written level in the segment.
         tile_cache = self._create_tile_cache(temp_dir)
+        # Every written instance has a key of its own in the shared tile cache, so
+        # that instances of one level, for example split by focal plane, do not take
+        # each other's tiles.
+        cache_keys = itertools.count()
         level_chains: list[LevelChain] = []
         read_levels_sorted = sorted(read_levels)
         for segment_position, read_level in enumerate(read_levels_sorted):
@@ -1239,6 +1239,7 @@ class PyramidFileWriter(BaseFileWriter):
                             block_downsampler=block_downsampler,
                             encoder_pool=encoder_pool,
                             tile_cache=tile_cache,
+                            cache_keys=cache_keys,
                             token=token,
                         )
                     )
@@ -1258,6 +1259,7 @@ class PyramidFileWriter(BaseFileWriter):
         block_downsampler: BlockDownsampler,
         encoder_pool: EncoderPool,
         tile_cache: TileCache,
+        cache_keys: Iterator[int],
         token: CancellationToken,
     ) -> LevelChain:
         """Build the cascade chain for one instance-split bucket of one segment.
@@ -1287,6 +1289,8 @@ class PyramidFileWriter(BaseFileWriter):
             Shared pool for encode work.
         tile_cache: TileCache
             Shared tile cache of the written levels.
+        cache_keys: Iterator[int]
+            Gives each written instance a key of its own in the tile cache.
         token: CancellationToken
             Shared cancellation token.
 
@@ -1301,14 +1305,6 @@ class PyramidFileWriter(BaseFileWriter):
         )
         next_accumulator: PyramidTileAccumulator | None = None
         bucket_writers: dict[int, EncodedLevelWriter] = {}
-        # Accumulators for the levels that are written, and for the levels that
-        # only bridge a gap in the cascade to reach them.
-        writing_accumulators: dict[int, WritingPyramidTileAccumulator] = {}
-        intermediate_accumulators: dict[int, PyramidTileAccumulator] = {}
-        # Written generated levels, as (level_index, dataset, tiled_size). The
-        # writers are built after the loop, once every accumulator below them
-        # exists.
-        generated: list[tuple[int, WsiDataset, Size]] = []
         source_reader: SourceLevelReader | None = None
         for level_index in reversed(segment_levels):
             in_source = level_index == read_level
@@ -1320,11 +1316,14 @@ class PyramidFileWriter(BaseFileWriter):
                 # an instance. A level is only read for this if a written level is
                 # derived from it, so there is an accumulator to feed.
                 assert next_accumulator is not None
+                source_accumulator = SubmittingTileAccumulator(
+                    next_accumulator, encoder_pool.queue, token
+                )
                 source_reader = FeedingSourceLevelReader(
                     level_index,
                     source_group,
                     source_group.tiled_size,
-                    next_accumulator,
+                    source_accumulator,
                     self._chunk_size,
                     planes,
                     paths,
@@ -1334,23 +1333,16 @@ class PyramidFileWriter(BaseFileWriter):
 
             if not is_written:
                 # Bridges a gap in the cascade; no instance is written for it, so
-                # it needs neither a dataset nor an output queue. It is wired up
-                # below.
-                intermediate = PyramidTileAccumulator(
+                # it needs neither a dataset nor an output queue.
+                next_accumulator = PyramidTileAccumulator(
                     level_index=level_index,
                     input_tiled_size=source_group.tiled_size.ceil_div(
                         max(scale // 2, 1)
                     ),
-                    encoder_pool_queue=encoder_pool.queue,
                     next_accumulator=next_accumulator,
-                    is_chain_start=level_index - 1 in read_levels,
-                    queue_maxsize=self._queue_maxsize,
                     block_downsampler=block_downsampler,
                     encoder=encoding.generated_tiles_encoder,
-                    token=token,
                 )
-                intermediate_accumulators[level_index] = intermediate
-                next_accumulator = intermediate
                 continue
 
             tiled_size = source_group.tiled_size.ceil_div(scale)
@@ -1366,8 +1358,15 @@ class PyramidFileWriter(BaseFileWriter):
                 dataset = dataset.update_for_transcoding(level_encoder, scale)
 
             if in_source:
-                # Source level: create tile reader, referencing next accumulator
-                # for cascading if present
+                # Source level: create tile reader, feeding the first generated
+                # level above it, if any.
+                source_accumulator = (
+                    SubmittingTileAccumulator(
+                        next_accumulator, encoder_pool.queue, token
+                    )
+                    if next_accumulator is not None
+                    else None
+                )
                 tile_reader: TileReader
                 match encoding:
                     case TranscodedEncoding(transcoder=transcoder):
@@ -1375,7 +1374,7 @@ class PyramidFileWriter(BaseFileWriter):
                             level_index,
                             encoder_pool.queue,
                             transcoder,
-                            next_accumulator,
+                            source_accumulator,
                             token,
                         )
                     case RecodedEncoding(recoder=recoder):
@@ -1384,22 +1383,23 @@ class PyramidFileWriter(BaseFileWriter):
                             RecodeEncodedTileSubmitter(
                                 encoder_pool.queue, recoder, token
                             ),
-                            next_accumulator,
+                            source_accumulator,
                             token,
                         )
                     case CopiedEncoding():
                         tile_reader = EncodedTileReader(
                             level_index,
                             PassthroughEncodedTileSubmitter(token),
-                            next_accumulator,
+                            source_accumulator,
                             token,
                         )
                     case _:
                         raise TypeError(f"Unknown output encoding {encoding}.")
-                source_level_writer = SourcePyramidLevelWriter(
+                source_level_writer = PyramidLevelWriter(
                     level_index=level_index,
                     dataset=dataset,
                     tile_cache=tile_cache,
+                    cache_key=next(cache_keys),
                     tiled_size=tiled_size,
                     queue_maxsize=self._queue_maxsize,
                     focal_planes=planes,
@@ -1426,48 +1426,33 @@ class PyramidFileWriter(BaseFileWriter):
             else:
                 # Generated level: create the accumulator, chaining it to the
                 # previously-created one (the level above in the pyramid). The
-                # input tiled size is that of the level below (scale / 2). The
-                # writer is built after the loop, once the accumulators for any
-                # intermediate levels below it exist.
-                accumulator = WritingPyramidTileAccumulator(
+                # input tiled size is that of the level below (scale / 2).
+                generated_level_writer = PyramidLevelWriter(
+                    level_index=level_index,
+                    dataset=dataset,
+                    tile_cache=tile_cache,
+                    cache_key=next(cache_keys),
+                    tiled_size=tiled_size,
+                    queue_maxsize=self._queue_maxsize,
+                    focal_planes=planes,
+                    optical_paths=paths,
+                    token=token,
+                )
+                next_accumulator = PyramidTileAccumulator(
                     level_index=level_index,
                     input_tiled_size=source_group.tiled_size.ceil_div(
                         max(scale // 2, 1)
                     ),
-                    encoder_pool_queue=encoder_pool.queue,
                     next_accumulator=next_accumulator,
-                    is_chain_start=level_index - 1 in read_levels,
-                    queue_maxsize=self._queue_maxsize,
+                    output_queue=generated_level_writer.tile_queue,
                     block_downsampler=block_downsampler,
                     encoder=encoding.generated_tiles_encoder,
-                    token=token,
                 )
-                writing_accumulators[level_index] = accumulator
-                generated.append((level_index, dataset, tiled_size))
-                next_accumulator = accumulator
-
-        for generated_level, generated_dataset, generated_tiled_size in generated:
-            generated_level_writer = GeneratedPyramidLevelWriter(
-                level_index=generated_level,
-                dataset=generated_dataset,
-                tile_cache=tile_cache,
-                focal_planes=planes,
-                optical_paths=paths,
-                tiled_size=generated_tiled_size,
-                accumulator=writing_accumulators[generated_level],
-                token=token,
-                intermediate_accumulators=[
-                    intermediate_accumulators[level]
-                    for level in self._intermediate_levels_of(
-                        generated_level, intermediate_accumulators
-                    )
-                ],
-            )
-            bucket_writers[generated_level] = EncodedLevelWriter(
-                generated_level_writer,
-                encoding.generated_tiles_encoder.transfer_syntax,
-                encoding.generated_tiles_encoder,
-            )
+                bucket_writers[level_index] = EncodedLevelWriter(
+                    generated_level_writer,
+                    encoding.generated_tiles_encoder.transfer_syntax,
+                    encoding.generated_tiles_encoder,
+                )
 
         assert source_reader is not None
         return LevelChain(
@@ -1543,40 +1528,6 @@ class PyramidFileWriter(BaseFileWriter):
                 f"{sorted(read_levels)}."
             )
         return max(levels_below)
-
-    @staticmethod
-    def _intermediate_levels_of(
-        level_index: int,
-        intermediate_accumulators: dict[int, PyramidTileAccumulator],
-    ) -> list[int]:
-        """Return the unwritten cascade levels directly below `level_index`.
-
-        These bridge a gap between this level and the level it is derived from.
-        They have no writer of their own, so the writer for `level_index` owns
-        them. Returned lowest level first, which is the order they must be shut
-        down in: the chain start injects the shutdown sentinel, and every
-        accumulator above it waits for that sentinel to reach it.
-
-        Parameters
-        ----------
-        level_index: int
-            The written level to find the intermediate levels below.
-        intermediate_accumulators: dict[int, PyramidTileAccumulator]
-            Accumulators for the unwritten levels, by level.
-
-        Returns
-        -------
-        list[int]
-            Levels directly below `level_index` that are not written, lowest
-            first.
-        """
-        intermediates: list[int] = []
-        candidate = level_index - 1
-        while candidate in intermediate_accumulators:
-            intermediates.append(candidate)
-            candidate -= 1
-        intermediates.reverse()
-        return intermediates
 
     def _create_tile_cache(self, temp_dir: UPath) -> TileCache:
         """Create a shared tile cache for all levels."""
@@ -1655,10 +1606,6 @@ class PyramidFileWriter(BaseFileWriter):
         token: CancellationToken,
     ) -> None:
         """Shut down pipeline in correct order and finalize all levels."""
-        for level_writer in level_writers:
-            if isinstance(level_writer, GeneratedPyramidLevelWriter):
-                level_writer.shutdown()
-
         encoder_pool.shutdown(wait=True)
 
         # Surface a failure that cancelled the token during shutdown before the
