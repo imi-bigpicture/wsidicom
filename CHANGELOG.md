@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-22
+
 ### Changed
 
 - When saving a pyramid, encoded tiles waiting to be written are kept in temporary files when they take more than 256 MiB of memory.
