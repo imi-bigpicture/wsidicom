@@ -298,6 +298,8 @@ class NativePixelDataWriter(PixelDataWriter):
             * (dataset.bits // 8)
             * dataset.frame_count
         )
+        # The length of an element is even, so odd pixel data is padded at the end.
+        length += length % 2
         self._file.write_tag_of_vr_and_length(PixelDataTag, "OW", length)
         return self._file.tell(), None
 
@@ -317,7 +319,10 @@ class NativePixelDataWriter(PixelDataWriter):
         frame_lengths: Sequence[int],
         transcoder: Encoder | None,
     ) -> WsiDataset:
-        return dataset  # Native format has no closing tags
+        # Native format has no closing tags, but is padded to an even length.
+        if (self._file.tell() - pixels_start) % 2:
+            self._file.write(b"\x00")
+        return dataset
 
 
 class WsiDicomWriter:

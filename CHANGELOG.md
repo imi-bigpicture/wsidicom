@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Uncompressed pixel data with an odd number of bytes, such as an RGB label with odd width and height, is padded to an even length when saved. Such an image could previously not be read back, failing with "Expected N length when reading Pixel data".
+
 ## [0.38.1] - 2026-12-22
 
 ### Changed
