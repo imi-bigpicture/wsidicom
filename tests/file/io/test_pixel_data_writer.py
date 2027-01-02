@@ -351,6 +351,40 @@ class TestNativePixelDataWriter:
         # Assert
         assert stream.tell() == pos_before
 
+    @pytest.mark.parametrize("frame_count", [1, 2, 3])
+    def test_odd_pixel_data_padded_to_even(
+        self, tmp_path: Path, frame_count: int
+    ) -> None:
+        """Pixel data is padded at the end, and not between tiles, to even length."""
+        # Arrange
+        stream = _open_stream(tmp_path / "test.dcm", ExplicitVRLittleEndian)
+        writer = NativePixelDataWriter(stream)
+        dataset = _make_dataset(frame_count=frame_count, tile_size=Size(3, 3))
+        tiles = [bytes([index + 1]) * 27 for index in range(frame_count)]
+        pixel_data = b"".join(tiles)
+        padding = b"\x00" * (len(pixel_data) % 2)
+
+        # Act
+        pixels_start, table_writer = writer.write_pixel_data_start(dataset)
+        positions = [writer.write_tile(tile) for tile in tiles]
+        writer.write_pixel_data_end(
+            table_writer,
+            pixels_start,
+            0,
+            0,
+            dataset,
+            positions,
+            [len(tile) for tile in tiles],
+            None,
+        )
+
+        # Assert
+        stream.seek(pixels_start - 4)
+        (written_length,) = struct.unpack("<I", stream.read(4))
+        assert written_length == len(pixel_data) + len(padding)
+        assert stream.read(written_length) == pixel_data + padding
+        assert stream.read(1) == b""
+
     def test_consecutive_tiles_contiguous(self, tmp_path: Path) -> None:
         """Multiple tiles are written contiguously."""
         # Arrange

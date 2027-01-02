@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Uncompressed images with an odd number of bytes could not be read back after saving.
+
 ## [0.38.1] - 2026-12-22
 
 ### Changed
