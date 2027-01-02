@@ -49,7 +49,9 @@ class PixelDataFrameIndexParser(EncapsulatedPixelDataFrameIndexParser):
     def _get_index(self) -> FrameIndex:
         """Get frame positions and length from the sequence of frames.
 
-        The sequence ends with a tag that is not the item tag.
+        The sequence ends with a tag that is not the item tag. An odd length, of a
+        frame that lacks padding, is accepted if an item or the sequence delimiter
+        follows directly after the frame.
 
         Each frame contains:
         item tag (4 bytes)
@@ -69,11 +71,13 @@ class PixelDataFrameIndexParser(EncapsulatedPixelDataFrameIndexParser):
                 if header[:4] != ITEM_TAG_BYTES:
                     break
                 length = int.from_bytes(header[4:], "little")
-                if length == 0 or length % 2:
+                if length == 0:
                     raise WsiDicomFileError(str(self._file), "Invalid frame length")
                 lengths.append(length)
                 stream.seek(length, 1)
             if header[:4] != SEQUENCE_DELIMITER_TAG_BYTES:
+                if lengths and lengths[-1] % 2:
+                    raise WsiDicomFileError(str(self._file), "Invalid frame length")
                 raise WsiDicomFileError(str(self._file), "No sequence delimiter tag")
         return self._create_index(lengths)
 

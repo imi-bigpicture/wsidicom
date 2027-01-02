@@ -18,7 +18,7 @@ from struct import pack
 
 import pytest
 from pydicom.encaps import encapsulate, encapsulate_extended
-from pydicom.tag import SequenceDelimiterTag
+from pydicom.tag import ItemTag, SequenceDelimiterTag
 from pydicom.uid import (
     UID,
     ExplicitVRBigEndian,
@@ -98,6 +98,44 @@ class TestFrameIndexParser:
         # Assert
         assert list(frame_index) == expected_frame_index
 
+    @pytest.mark.parametrize("transfer_syntax", [ExplicitVRLittleEndian])
+    @pytest.mark.parametrize("padding", [b"", b"\x00"])
+    def test_read_native_pixel_data_with_odd_length(
+        self, buffer: WsiDicomWriteIO, padding: bytes
+    ) -> None:
+        # Arrange - the padding to even length is required, but not needed to read.
+        tiles = [b"\x01", b"\x02", b"\x03"]
+        pixel_data = b"".join(tiles) + padding
+        buffer.write_tag_of_vr_and_length(PixelDataTag, "OW", len(pixel_data))
+        pixels_start = buffer.tell()
+        buffer.write(pixel_data)
+        parser = NativePixelDataFrameIndexParser(
+            buffer, 0, len(tiles), Size(1, 1), 1, 8
+        )
+
+        # Act
+        frame_index = parser.parse_frame_index()
+
+        # Assert
+        assert list(frame_index) == [
+            (pixels_start + index, 1) for index in range(len(tiles))
+        ]
+
+    @pytest.mark.parametrize("transfer_syntax", [ExplicitVRLittleEndian])
+    @pytest.mark.parametrize("length", [1, 2, 5, 6])
+    def test_read_native_pixel_data_with_wrong_length(
+        self, buffer: WsiDicomWriteIO, length: int
+    ) -> None:
+        # Arrange - three frames of one byte, so only 3 and 4 are valid lengths.
+        buffer.write_tag_of_vr_and_length(PixelDataTag, "OW", length)
+        buffer.write(bytes(length))
+
+        # Act & Assert
+        with pytest.raises(WsiDicomFileError, match="Expected 4 length"):
+            NativePixelDataFrameIndexParser(
+                buffer, 0, 3, Size(1, 1), 1, 8
+            ).parse_frame_index()
+
     @pytest.mark.parametrize("bits", [8, 16])
     def test_pixel_data_offset_table(
         self, buffer: WsiDicomWriteIO, tiles: list[bytes]
@@ -143,7 +181,7 @@ class TestFrameIndexParser:
     def test_pixel_data_with_an_odd_frame_length(
         self, buffer: WsiDicomWriteIO, tiles: list[bytes]
     ) -> None:
-        # Arrange - a frame is required to be padded to an even length.
+        # Arrange - a stated odd length that does not lead to the next item.
         ITEM_TAG_AND_LENGTH = 8
         FIRST_LENGTH = slice(ITEM_TAG_AND_LENGTH + 4, ITEM_TAG_AND_LENGTH + 8)
         buffer.write_tag_of_vr_and_length(PixelDataTag, "OB")
@@ -158,6 +196,69 @@ class TestFrameIndexParser:
         # following it would lead to.
         with pytest.raises(WsiDicomFileError, match="Invalid frame length"):
             parser.parse_frame_index()
+
+    @pytest.mark.parametrize("lengths", [[3], [3, 2, 5], [2, 3, 4], [1, 1, 1]])
+    @pytest.mark.parametrize("has_table", [True, False])
+    def test_encapsulated_frames_without_padding(
+        self, buffer: WsiDicomWriteIO, lengths: list[int], has_table: bool
+    ) -> None:
+        # Arrange - frames are required to be padded to even length, but the padding is
+        # not needed when the next item follows directly after the frame.
+        buffer.write_tag_of_vr_and_length(PixelDataTag, "OB")
+        expected_frame_index = self._write_unpadded_frames(buffer, lengths, has_table)
+        buffer.write_tag(SequenceDelimiterTag)
+        buffer.write_UL(0)
+        parser_type = (
+            BasicOffsetTableFrameIndexParser if has_table else PixelDataFrameIndexParser
+        )
+
+        # Act
+        frame_index = parser_type(buffer, 0, len(lengths)).parse_frame_index()
+
+        # Assert
+        assert list(frame_index) == expected_frame_index
+
+    @pytest.mark.parametrize("has_table", [True, False])
+    def test_last_encapsulated_frame_with_odd_length_not_followed_by_delimiter(
+        self, buffer: WsiDicomWriteIO, has_table: bool
+    ) -> None:
+        # Arrange - a byte between the frame and the delimiter, so that the stated
+        # length does not lead to the delimiter.
+        lengths = [2, 3]
+        buffer.write_tag_of_vr_and_length(PixelDataTag, "OB")
+        self._write_unpadded_frames(buffer, lengths, has_table)
+        buffer.write(b"\x01")
+        buffer.write_tag(SequenceDelimiterTag)
+        buffer.write_UL(0)
+        parser_type = (
+            BasicOffsetTableFrameIndexParser if has_table else PixelDataFrameIndexParser
+        )
+
+        # Act & Assert
+        with pytest.raises(WsiDicomFileError, match="Invalid frame length"):
+            parser_type(buffer, 0, len(lengths)).parse_frame_index()
+
+    @staticmethod
+    def _write_unpadded_frames(
+        buffer: WsiDicomWriteIO, lengths: list[int], has_table: bool
+    ) -> list[tuple[int, int]]:
+        """Write offset table and frames, and return position and length of frames."""
+        ITEM_TAG_AND_LENGTH = 8
+        offsets = [
+            sum(lengths[:index]) + index * ITEM_TAG_AND_LENGTH
+            for index in range(len(lengths))
+        ]
+        table = pack(f"<{len(offsets)}L", *offsets) if has_table else b""
+        buffer.write_tag(ItemTag)
+        buffer.write_UL(len(table))
+        buffer.write(table)
+        frame_index: list[tuple[int, int]] = []
+        for length in lengths:
+            buffer.write_tag(ItemTag)
+            buffer.write_UL(length)
+            frame_index.append((buffer.tell(), length))
+            buffer.write(b"\x01" * length)
+        return frame_index
 
     @pytest.mark.parametrize("bits", [8])
     def test_basic_offset_table_with_an_offset_that_runs_backwards(
@@ -209,8 +310,8 @@ class TestFrameIndexParser:
     def test_basic_offset_table_with_an_offset_giving_an_odd_length(
         self, buffer: WsiDicomWriteIO, tiles: list[bytes]
     ) -> None:
-        # Arrange - a length derived from the offsets is of a whole item, which is
-        # always even, so an odd one means the offsets are wrong.
+        # Arrange - an odd length derived from the offsets that is not the length the
+        # item states, so the offsets are wrong.
         ITEM_TAG_AND_LENGTH = 8
         SECOND_OFFSET = slice(ITEM_TAG_AND_LENGTH + 4, ITEM_TAG_AND_LENGTH + 8)
         buffer.write_tag_of_vr_and_length(PixelDataTag, "OB")

@@ -545,6 +545,39 @@ class TestWsiDicomWriter:
             ]
         assert read_frames == odd_frames
 
+    @pytest.mark.parametrize("written_frame_count", [1, 3])
+    def test_write_native_pixel_data_with_odd_length(
+        self, dataset: Dataset, tmp_path: Path, written_frame_count: int
+    ) -> None:
+        """Native pixel data with an odd number of bytes reads back as written."""
+        # Arrange
+        filepath = tmp_path.joinpath("odd_native.dcm")
+        dataset.Rows = 3
+        dataset.Columns = 3
+        dataset.SamplesPerPixel = 3
+        dataset.BitsStored = 8
+        dataset.BitsAllocated = 8
+        dataset.NumberOfFrames = written_frame_count
+        dataset.TotalPixelMatrixRows = 3
+        dataset.TotalPixelMatrixColumns = 3 * written_frame_count
+        frames = [bytes([index + 1]) * 27 for index in range(written_frame_count)]
+
+        # Act
+        self._write_file(
+            filepath,
+            ExplicitVRLittleEndian,
+            OffsetTableType.NONE,
+            WsiDataset(dataset),
+            frames,
+        )
+
+        # Assert
+        with WsiDicomReader(
+            WsiDicomReadIO(open(filepath, "rb"), filepath=UPath(filepath))
+        ) as read_file:
+            read_frames = [read_file.read_frame(index) for index in range(len(frames))]
+        assert read_frames == frames
+
     @staticmethod
     def _write_file(
         filepath: Path,

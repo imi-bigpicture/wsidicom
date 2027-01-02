@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Uncompressed images with an odd number of bytes could not be read back after saving.
+- Uncompressed images that lack the padding to even length, as saved by earlier versions, can be read.
+- Files with compressed frames that lack the padding to even length can be read.
 
 ## [0.38.1] - 2026-12-22
 
