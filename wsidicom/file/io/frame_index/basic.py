@@ -14,6 +14,8 @@
 
 """Frame index for BOT, parsing the positions from the BOT."""
 
+from typing import ClassVar
+
 import numpy as np
 from numpy.typing import NDArray
 from pydicom.tag import ItemTag
@@ -39,6 +41,9 @@ class BasicOffsetTableFrameIndexParser(OffsetTableFrameIndexParser):
     A basic table states where every frame begins but not how long it is, so a length
     is the distance to the frame after it.
     """
+
+    PADDED_END_BYTES: ClassVar[bytes] = b"\x00" + SEQUENCE_DELIMITER_TAG_BYTES
+    """Padding of the last frame and the tag of the sequence delimiter after it."""
 
     @property
     def offset_table_type(self) -> OffsetTableType:
@@ -121,7 +126,13 @@ class BasicOffsetTableFrameIndexParser(OffsetTableFrameIndexParser):
         self._file.seek(pixels_start + offset)
         if self._file.read_tag() != ItemTag:
             raise WsiDicomFileError(str(self._file), "Expected ItemTag in PixelData")
-        return self._file.read_UL()
+        length = self._file.read_UL()
+        if length % 2:
+            # Check if padding not counted in the length follows.
+            self._file.seek(length, 1)
+            if self._file.read(len(self.PADDED_END_BYTES)) == self.PADDED_END_BYTES:
+                length += 1
+        return length
 
     def _get_pixels_start(self) -> int:
         self._validate_pixel_data_start()

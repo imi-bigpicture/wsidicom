@@ -177,7 +177,7 @@ class TestFrameIndexParser:
         with pytest.raises(WsiDicomFileError):
             parser.parse_frame_index()
 
-    @pytest.mark.parametrize("bits", [8])
+    @pytest.mark.parametrize("bits", [16])
     def test_pixel_data_with_an_odd_frame_length(
         self, buffer: WsiDicomWriteIO, tiles: list[bytes]
     ) -> None:
@@ -205,7 +205,7 @@ class TestFrameIndexParser:
         # Arrange - frames are required to be padded to even length, but the padding is
         # not needed when the next item follows directly after the frame.
         buffer.write_tag_of_vr_and_length(PixelDataTag, "OB")
-        expected_frame_index = self._write_unpadded_frames(buffer, lengths, has_table)
+        expected_frame_index = self._write_frames(buffer, lengths, has_table)
         buffer.write_tag(SequenceDelimiterTag)
         buffer.write_UL(0)
         parser_type = (
@@ -218,6 +218,31 @@ class TestFrameIndexParser:
         # Assert
         assert list(frame_index) == expected_frame_index
 
+    @pytest.mark.parametrize("lengths", [[3], [3, 2, 4], [2, 3, 4], [2, 4, 3], [1, 1]])
+    @pytest.mark.parametrize("has_table", [True, False])
+    def test_encapsulated_frames_with_padding_not_counted_in_length(
+        self, buffer: WsiDicomWriteIO, lengths: list[int], has_table: bool
+    ) -> None:
+        # Arrange - the stated length should count the padding. It is read as part of
+        # the frame, as when it is counted.
+        buffer.write_tag_of_vr_and_length(PixelDataTag, "OB")
+        written_frame_index = self._write_frames(
+            buffer, lengths, has_table, padding=b"\x00"
+        )
+        buffer.write_tag(SequenceDelimiterTag)
+        buffer.write_UL(0)
+        parser_type = (
+            BasicOffsetTableFrameIndexParser if has_table else PixelDataFrameIndexParser
+        )
+
+        # Act
+        frame_index = parser_type(buffer, 0, len(lengths)).parse_frame_index()
+
+        # Assert
+        assert list(frame_index) == [
+            (position, length + length % 2) for position, length in written_frame_index
+        ]
+
     @pytest.mark.parametrize("has_table", [True, False])
     def test_last_encapsulated_frame_with_odd_length_not_followed_by_delimiter(
         self, buffer: WsiDicomWriteIO, has_table: bool
@@ -226,7 +251,7 @@ class TestFrameIndexParser:
         # length does not lead to the delimiter.
         lengths = [2, 3]
         buffer.write_tag_of_vr_and_length(PixelDataTag, "OB")
-        self._write_unpadded_frames(buffer, lengths, has_table)
+        self._write_frames(buffer, lengths, has_table)
         buffer.write(b"\x01")
         buffer.write_tag(SequenceDelimiterTag)
         buffer.write_UL(0)
@@ -239,15 +264,36 @@ class TestFrameIndexParser:
             parser_type(buffer, 0, len(lengths)).parse_frame_index()
 
     @staticmethod
-    def _write_unpadded_frames(
-        buffer: WsiDicomWriteIO, lengths: list[int], has_table: bool
+    def _write_frames(
+        buffer: WsiDicomWriteIO,
+        lengths: list[int],
+        has_table: bool,
+        padding: bytes = b"",
     ) -> list[tuple[int, int]]:
-        """Write offset table and frames, and return position and length of frames."""
+        """Write offset table and frames, and return position and length of frames.
+
+        Parameters
+        ----------
+        buffer: WsiDicomWriteIO
+            Buffer to write to.
+        lengths: list[int]
+            Length of every frame, stated as is also when odd.
+        has_table: bool
+            If the offset table should have offsets or be empty.
+        padding: bytes
+            Bytes to write after every frame of odd length.
+
+        Returns
+        -------
+        list[tuple[int, int]]
+            Position and stated length of every frame.
+        """
         ITEM_TAG_AND_LENGTH = 8
-        offsets = [
-            sum(lengths[:index]) + index * ITEM_TAG_AND_LENGTH
-            for index in range(len(lengths))
-        ]
+        offsets: list[int] = []
+        offset = 0
+        for length in lengths:
+            offsets.append(offset)
+            offset += ITEM_TAG_AND_LENGTH + length + length % 2 * len(padding)
         table = pack(f"<{len(offsets)}L", *offsets) if has_table else b""
         buffer.write_tag(ItemTag)
         buffer.write_UL(len(table))
@@ -257,7 +303,7 @@ class TestFrameIndexParser:
             buffer.write_tag(ItemTag)
             buffer.write_UL(length)
             frame_index.append((buffer.tell(), length))
-            buffer.write(b"\x01" * length)
+            buffer.write(b"\x01" * length + padding * (length % 2))
         return frame_index
 
     @pytest.mark.parametrize("bits", [8])
