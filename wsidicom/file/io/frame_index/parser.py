@@ -84,8 +84,9 @@ class FrameIndexParser:
     def _validate_pixel_data_start(self, expected_length: int | None = None) -> None:
         """Check that pixel data tag is present with the expected length.
 
-        The tag length should be equal to expected count. Raises WsiDicomFileError
-        otherwise.
+        The tag length should be equal to expected count, but may lack the byte that
+        pads it to an even length, as that does not affect the frames. Raises
+        WsiDicomFileError otherwise.
 
         """
         tag = self._file.read_tag()
@@ -93,7 +94,8 @@ class FrameIndexParser:
             raise WsiDicomFileError(str(self._file), "Expected PixelData tag")
         self._file.read_tag_vr()
         length = self._file.read_tag_length(True)
-        if expected_length is not None and length != expected_length:
+        padded_length = length + length % 2
+        if expected_length is not None and padded_length != expected_length:
             raise WsiDicomFileError(
                 str(self._file),
                 f"Expected {expected_length} length when reading Pixel data, "
